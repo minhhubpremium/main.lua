@@ -2025,7 +2025,18 @@ function Q.ThirdSeaPortals.execute(initialRoot, goalCF, speed, active, plan)
         if not portal then
             Q.ThirdSeaPortals.status = "Không thấy cổng " .. hop.from .. " → " .. hop.target .. "; không bay tới cổng, chuyển sang đường bay thường"
             _G.MinhHubThirdSeaPortalStatus = Q.ThirdSeaPortals.status
-            if hop.from == plan.from then return false end
+            if hop.from == plan.from then
+                -- Không thấy cổng vật lý (chưa stream / đổi tên) -> thử đi bằng remote requestEntrance như bấm cổng.
+                local okFb, fbOk = pcall(Q.ThirdSeaPortals.remoteFallback, hop.from, hop.target, speed, active)
+                local rr = Q.ThirdSeaPortals.tp3GetRoot(initialRoot)
+                if okFb and fbOk and rr and Q.ThirdSeaPortals.classify(rr.Position) == hop.target then
+                    Q.ThirdSeaPortals.cache = {}
+                    Q.ThirdSeaPortals.status = "Đã qua cổng bằng remote: " .. hop.target
+                    _G.MinhHubThirdSeaPortalStatus = Q.ThirdSeaPortals.status
+                    continue
+                end
+                return false
+            end
             -- Chặng đầu đã qua cổng, nhưng portal ở đảo trung chuyển có thể chưa tải
             -- hoặc chưa mở. Không tiếp cận cổng đó; dùng đường bay thường tới đích.
             local directOk = Q.ThirdSeaPortals.tp3MoveRootTo(goalCF.Position, speed, active)
@@ -2564,9 +2575,16 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
     -- Auto Quest cố bay xa đến NPC. Dùng remote entrance theo từng khoảng level,
     -- giống logic trong snippet người dùng gửi; có cooldown để không spam remote.
     local levelNow = getLevel()
+    -- Đang ở Underwater City (X > 50000) mà đích nằm ngoài (Skylands...): PHẢI thoát thành phố trước.
+    -- Lỗi cũ: nhánh Skylands bên dưới gọi requestEntrance ngay trong thành phố (không có tác dụng) rồi return true mãi -> kẹt dưới nước.
+    if World1 and hrp.Position.X > 50000 and pos.X < 50000 then
+        Q.leaveUnderwaterCity(hrp)
+        return true
+    end
     if World1 and autoFarmEnabled and pos.Y > 800
         and levelNow >= 450 and levelNow <= 524
-        and (hrp.Position - pos).Magnitude > 10000 then
+        and ((hrp.Position - pos).Magnitude > 10000
+            or ((hrp.Position - pos).Magnitude > 1500 and hrp.Position.Y < pos.Y - 300)) then
         if tick() < (Q.skyEntranceWaitUntil or 0) then
             return true
         end
@@ -2578,7 +2596,26 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
             skyEntrance = Vector3.new(-7894.61768, 5547.14160, -380.29120)
         end
 
-        Q.skyEntranceWaitUntil = tick() + 6
+        -- LỖI TRONG VIDEO: thoát Underwater City ra bãi cát gần Whirlpool rồi đứng yên vì requestEntrance bị gọi từ
+        -- rất xa điểm vào Skylands (server không dịch chuyển). Giống cổng Fishman: phải BAY TỚI điểm vào trước,
+        -- tới sát rồi mới gọi requestEntrance.
+        local function skyRoot()
+            local c = LocalPlayer.Character
+            return c and c:FindFirstChild("HumanoidRootPart")
+        end
+        if (hrp.Position - skyEntrance).Magnitude > 60 then
+            Q.qlog("Sea 1 Skylands: bay tới điểm vào Skylands cho level " .. tostring(levelNow), skyEntrance)
+            flyTo(CFrame.new(skyEntrance), 190, function()
+                return autoFarmEnabled and World1
+            end)
+            if not autoFarmEnabled then return true end
+        end
+        local r2 = skyRoot()
+        if not r2 then return true end
+        if (r2.Position - skyEntrance).Magnitude > 120 then return true end   -- chưa tới (bị ngắt) -> thử lại vòng sau
+        r2.AssemblyLinearVelocity = Vector3.zero
+        r2.AssemblyAngularVelocity = Vector3.zero
+        Q.skyEntranceWaitUntil = tick() + 4
         Q.qlog("Sea 1 Skylands: requestEntrance cho level " .. tostring(levelNow), skyEntrance)
         local okEntrance, entranceErr = pcall(function()
             commF:InvokeServer("requestEntrance", skyEntrance)
@@ -2587,7 +2624,7 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
             Q.qlog("Sea 1 Skylands: requestEntrance lỗi", tostring(entranceErr))
             Q.skyEntranceWaitUntil = tick() + 2
         end
-        task.wait(0.35)
+        task.wait(0.6)
         return true
     end
 
@@ -10649,25 +10686,33 @@ end)
 -- =========================================================
 _G.AutoRejoin = true
 Q.Rejoin = { busy = false, lastAt = 0 }
-function Q.Rejoin.go(reason)
+function Q.Rejoin.go(reason, forceFresh)
     if not _G.AutoRejoin or Q.Rejoin.busy then return end
     Q.Rejoin.busy = true
-    print("[AutoRejoin] Lý do:", tostring(reason), "-> rejoin sau 2s")
+    Q.Rejoin.tries = (Q.Rejoin.tries or 0) + 1
+    print("[AutoRejoin] Lý do:", tostring(reason), "-> rejoin sau 2s (lần " .. Q.Rejoin.tries .. ")")
     task.wait(2)
     local TS = game:GetService("TeleportService")
+    -- Giữ script chạy lại sau khi vào server mới (nếu executor hỗ trợ queue_on_teleport + đã biết nguồn script)
+    pcall(function()
+        local q = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+        local src = _G.MinhHubSource or (getgenv and getgenv().MinhHubSource)
+        if q and type(src) == "string" and src ~= "" then q(src) end
+    end)
+    -- Lần 1: về đúng server cũ (nếu còn người); thất bại / server đầy / đã đóng -> server mới (Teleport thường).
+    local useSameServer = (not forceFresh) and Q.Rejoin.tries <= 1 and #Players:GetPlayers() > 1
     local ok, err = pcall(function()
-        if #Players:GetPlayers() <= 1 then
-            -- server trống: Teleport về place để vào server mới
-            TS:Teleport(game.PlaceId, LocalPlayer)
-        else
+        if useSameServer then
             TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+        else
+            TS:Teleport(game.PlaceId, LocalPlayer)
         end
     end)
     if not ok then
         print("[AutoRejoin] Teleport lỗi:", tostring(err), "-> thử Teleport thường")
         pcall(function() TS:Teleport(game.PlaceId, LocalPlayer) end)
     end
-    task.wait(10)           -- nếu vẫn còn ở đây sau 10s thì cho phép thử lại
+    task.wait(12)           -- nếu vẫn còn ở đây sau 12s thì cho phép thử lại
     Q.Rejoin.busy = false
 end
 
@@ -10680,7 +10725,9 @@ _G.MHSpawn(function()
     end)
     pcall(function()
         game:GetService("TeleportService").TeleportInitFailed:Connect(function(_, result, msg)
-            _G.MHSpawn(Q.Rejoin.go, "TeleportInitFailed: " .. tostring(result) .. " " .. tostring(msg))
+            -- Teleport vào server cũ thất bại (đầy / đóng / lỗi) -> chuyển sang server mới thay vì kẹt.
+            Q.Rejoin.busy = false
+            _G.MHSpawn(Q.Rejoin.go, "TeleportInitFailed: " .. tostring(result) .. " " .. tostring(msg), true)
         end)
     end)
     -- Bảng lỗi "Disconnected" của Roblox (CoreGui.RobloxPromptGui.promptOverlay.ErrorPrompt)
@@ -10693,6 +10740,13 @@ _G.MHSpawn(function()
                 if c.Name == "ErrorPrompt" then _G.MHSpawn(Q.Rejoin.go, "ErrorPrompt") end
             end)
             if overlay:FindFirstChild("ErrorPrompt") then _G.MHSpawn(Q.Rejoin.go, "ErrorPrompt (đã hiện)") end
+            -- Watchdog: bảng lỗi vẫn còn sau lần thử đầu (không có sự kiện mới) -> thử lại mỗi 8s.
+            while true do
+                task.wait(8)
+                if _G.AutoRejoin and overlay.Parent and overlay:FindFirstChild("ErrorPrompt") and not Q.Rejoin.busy then
+                    _G.MHSpawn(Q.Rejoin.go, "ErrorPrompt (còn hiện)", Q.Rejoin.tries >= 1)
+                end
+            end
         end
     end
 end)
@@ -11648,6 +11702,62 @@ end
 
 resolveCombatRemotes(true)
 
+-- [FIX FAST ATTACK] Game đổi định dạng RegisterHit nhiều lần (thêm id/hash) nên gọi cứng
+-- RegisterHit:FireServer(hrp, pairs) bị server bỏ qua. Cách mới: HỌC định dạng thật từ lần đánh tay
+-- của chính game (RegisterAttack/RegisterHit), rồi phát lại với danh sách mục tiêu mới.
+FA.cap, FA.capA = nil, nil
+FA._sending = false
+pcall(function()
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return end
+    local old
+    old = hookmetamethod(game, "__namecall", (newcclosure or function(f) return f end)(function(self, ...)
+        if not FA._sending and getnamecallmethod() == "FireServer" and typeof(self) == "Instance" then
+            local nm = self.Name
+            if nm == "RE/RegisterHit" then
+                local a = table.pack(...)
+                if typeof(a[1]) == "Instance" and type(a[2]) == "table" then FA.cap = a; FA.capAt = tick() end
+            elseif nm == "RE/RegisterAttack" then
+                FA.capA = table.pack(...)
+            end
+        end
+        return old(self, ...)
+    end))
+end)
+
+local function mhSend(remote, packed)
+    FA._sending = true
+    local ok = pcall(function() remote:FireServer(table.unpack(packed, 1, packed.n)) end)
+    FA._sending = false
+    return ok
+end
+local function mhId()
+    return tostring(LocalPlayer.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
+end
+-- Gửi 1 lượt đánh cho danh sách mục tiêu (validTargets: {model,hrp}); trả về true nếu đã gửi
+function FA.sendHit(validTargets, pairList)
+    if not RegisterHit then return false end
+    local first = validTargets[1].hrp
+    -- 1) RegisterAttack: dùng đúng tham số game từng gửi (mặc định 0)
+    if RegisterAttack then
+        mhSend(RegisterAttack, FA.capA or table.pack(0))
+    end
+    -- 2) RegisterHit
+    local out
+    if FA.cap then
+        out = table.pack(table.unpack(FA.cap, 1, FA.cap.n))
+        out[1] = first
+        out[2] = pairList
+    else
+        -- chưa học được: thử định dạng mới (part, hits, {}, id); đánh tay 1 lần để script học đúng
+        out = table.pack(first, pairList, {}, mhId())
+        if not FA._warnedCap then
+            FA._warnedCap = true
+            warn("[Minh Hub] Fast Attack: chưa học được định dạng đánh. Hãy tự bấm đánh thường (M1) 1 lần vào quái, script sẽ tự học.")
+        end
+    end
+    return mhSend(RegisterHit, out)
+end
+
 -- Có thể giảm/tăng tùy ping/server.
 -- 0.025 = tối đa khoảng 40 chu kỳ/giây về phía client,
 -- nhưng server vẫn có thể giới hạn tốc độ thực tế.
@@ -11888,6 +11998,22 @@ function FA.installGunAim()
             return old(self, key)
         end))
     end)
+    -- Nhiều súng ngắm theo UserInputService:GetMouseLocation() -> trả về vị trí quái trên màn hình khi đang bắn
+    pcall(function()
+        local UIS_ = game:GetService("UserInputService")
+        local oldNc
+        oldNc = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+            if self == UIS_ and FA._aimPos and os.clock() < (FA._aimUntil or 0) and not isCaller()
+                and getnamecallmethod() == "GetMouseLocation" then
+                local cam = workspace.CurrentCamera
+                if cam then
+                    local v, on = cam:WorldToViewportPoint(FA._aimPos)
+                    if on and v.Z > 0 then return Vector2.new(v.X, v.Y + 36) end
+                end
+            end
+            return oldNc(self, ...)
+        end))
+    end)
     FA._gunAimHook = okH and old ~= nil
     return FA._gunAimHook
 end
@@ -11898,7 +12024,28 @@ end
 --   3) tool:Activate()  (kích hoạt Tool.Activated như khi click)
 -- Remote bắn trực tiếp (RE/ShootGunEvent, RemoteFunctionShoot...) mặc định TẮT vì dễ bị server bỏ qua / làm súng
 -- vào trạng thái reload; muốn bật lại: FA.gunRemoteEnabled = true.
+-- [FIX] Khi người chơi đang mở/đưa chuột vào menu thì KHÔNG click ảo lên màn hình (click ảo kéo con trỏ đi chỗ khác
+-- làm không bấm được nút M / menu). Lúc đó súng chỉ dùng tool:Activate() + aim ảo.
+function FA.userOverHub()
+    local gui = _G.MinhHubMenuGui
+    if not gui or not gui.Parent then return false end
+    local main = gui:FindFirstChild("MainFrame")
+    if main and main.Visible and gui.Enabled then return true end -- menu đang mở
+    local btn = gui:FindFirstChild("MinhHubOpenButton")
+    if btn and btn.Visible then
+        local ok, m = pcall(function() return game:GetService("UserInputService"):GetMouseLocation() end)
+        if ok and m then
+            local p, sz, pad = btn.AbsolutePosition, btn.AbsoluteSize, 40
+            for _, y in ipairs({ m.Y, m.Y - 36 }) do
+                if m.X >= p.X - pad and m.X <= p.X + sz.X + pad and y >= p.Y - pad and y <= p.Y + sz.Y + pad then return true end
+            end
+        end
+    end
+    return false
+end
+
 FA.gunRemoteEnabled = false
+FA.gunScreenClick = true   -- click ảo vào vị trí quái trên màn hình (cần để súng thật sự bắn trúng)
 FA.gunClickInterval = 0.07
 function FA.gunM1(tool, hrp, targets)
     if not FA.isGunTool(tool) then return false end
@@ -11919,8 +12066,11 @@ function FA.gunM1(tool, hrp, targets)
     end
 
     -- 2) Click chuột trái ảo (input thật -> súng tự nhận Activated). Nếu quái ngoài màn hình thì quay camera nhìn vào quái.
+    -- [FIX] Mặc định KHÔNG click ảo lên màn hình (làm bấm trúng nút giao diện + giật camera).
+    -- Có aim ảo (hook Mouse.Hit) thì chỉ dùng tool:Activate(); chỉ khi không hook được mới click ảo như cũ.
+    -- Muốn bật lại click ảo: FA.gunScreenClick = true
     local clicked, activated = false, false
-    if okVIM and VirtualInputManager then
+    if (FA.gunScreenClick or not hookOk) and okVIM and VirtualInputManager and not FA.userOverHub() then
         local cam = workspace.CurrentCamera
         if cam then
             local v, onScreen = cam:WorldToViewportPoint(pos)
@@ -12072,12 +12222,12 @@ local function performFastAttackV3()
     if #validTargets == 0 then return end
 
     if RegisterHit then
-        if RegisterAttack then
-            pcall(function() RegisterAttack:FireServer(0) end)
+        FA.sendHit(validTargets, pairList)
+        -- Không có tool nào được kích hoạt bằng tay: thêm 1 nhịp Activate để animation/đòn đánh thật xảy ra
+        if tool and not isGunTool and not fruitM1 and os.clock() - (FA._toolActivateAt or 0) >= 0.3 then
+            FA._toolActivateAt = os.clock()
+            pcall(function() tool:Activate() end)
         end
-        pcall(function()
-            RegisterHit:FireServer(validTargets[1].hrp, pairList)
-        end)
     elseif THit then
         -- Remote tương thích cũ chỉ dùng khi không có RegisterHit.
         for i = 1, math.min(#validTargets, getAttackLimit()) do
@@ -12866,8 +13016,7 @@ function TY.doSummon(hrp, char)
         TY.swing(char)
         local model = target.Parent
         if RegisterHit then
-            if RegisterAttack then pcall(function() RegisterAttack:FireServer(0) end) end
-            pcall(function() RegisterHit:FireServer(target, {{model, target}}) end)
+            pcall(FA.sendHit, { { model = model, hrp = target } }, { { model, target } })
         end
     else
         TY.status = "Bay tới bình gần nhất..."
