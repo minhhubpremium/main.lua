@@ -3263,24 +3263,58 @@ screenGui.Parent = uiContainer
 
 local toggleBtn = Instance.new("ImageButton")
 toggleBtn.Name = "MinhHubOpenButton"
-toggleBtn.Size = UDim2.new(0, 56, 0, 56)
-toggleBtn.Position = UDim2.new(0, 20, 0.15, 0)
-toggleBtn.BackgroundColor3 = BANANA_SIDEBAR
+toggleBtn.Size = UDim2.new(0, 58, 0, 58)
+toggleBtn.Position = UDim2.new(0, 4, 1, -72)  -- nút tròn đen viền vàng, góc dưới trái (giống ảnh mẫu)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(12, 12, 12)
 toggleBtn.Image = ""
 toggleBtn.ImageColor3 = BANANA_YELLOW
 toggleBtn.Parent = screenGui
-addCorner(toggleBtn, 10)
-addStroke(toggleBtn, BANANA_YELLOW, 1.6)
+addCorner(toggleBtn, 29)  -- hình tròn
+addStroke(toggleBtn, BANANA_YELLOW, 3)
 do
     local bananaIcon = Instance.new("TextLabel")
     bananaIcon.Size = UDim2.new(1, 0, 1, 0)
     bananaIcon.BackgroundTransparency = 1
     bananaIcon.Text = "M"
     bananaIcon.TextColor3 = BANANA_YELLOW
-    bananaIcon.TextSize = 26
+    bananaIcon.TextSize = 30
     bananaIcon.Font = Enum.Font.GothamBlack
     bananaIcon.Active = false
     bananaIcon.Parent = toggleBtn
+end
+
+-- Nút tròn kéo thả được (kéo > 6px thì di chuyển, không mở menu; chạm nhẹ thì mở/đóng)
+do
+    local UIS_ = game:GetService("UserInputService")
+    local dragging, startPos, startInput, moved = false, nil, nil, false
+    toggleBtn.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, moved = true, false
+            startInput = i.Position
+            startPos = toggleBtn.Position
+        end
+    end)
+    UIS_.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - startInput
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+                local x = math.clamp(startPos.X.Offset + d.X, 0, vp.X - toggleBtn.AbsoluteSize.X)
+                local y = math.clamp(startPos.Y.Offset + (startPos.Y.Scale * vp.Y - startPos.Y.Scale * vp.Y) + d.Y, -vp.Y, vp.Y)
+                toggleBtn.Position = UDim2.new(startPos.X.Scale, x, startPos.Y.Scale, y)
+            end
+        end
+    end)
+    UIS_.InputEnded:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            if moved then
+                _G.MHBtnDragged = true
+                task.delay(0.15, function() _G.MHBtnDragged = false end)
+            end
+        end
+    end)
 end
 
 local MH = { W = 640, H = 370, HEAD = 30, SIDE = 190 }
@@ -3290,7 +3324,7 @@ mainFrame.Name = "MainFrame"
 mainFrame.Size = UDim2.new(0, MH.W, 0, MH.H)
 mainFrame.Position = UDim2.new(0.5, -MH.W / 2, 0.5, -MH.H / 2)
 mainFrame.BackgroundColor3 = BANANA_BG
-mainFrame.BackgroundTransparency = 0.08
+mainFrame.BackgroundTransparency = 0.15
 mainFrame.BorderSizePixel = 0
 mainFrame.ClipsDescendants = true
 mainFrame.Visible = true
@@ -3370,7 +3404,7 @@ local header = Instance.new("Frame")
 header.Name = "Header"
 header.Size = UDim2.new(1, 0, 0, MH.HEAD)
 header.BackgroundColor3 = BANANA_SIDEBAR
-header.BackgroundTransparency = 0.08
+header.BackgroundTransparency = 0.1
 header.BorderSizePixel = 0
 header.Parent = mainFrame
 
@@ -3437,7 +3471,7 @@ sidebar.Name = "Sidebar"
 sidebar.Size = UDim2.new(0, MH.SIDE, 1, -MH.HEAD)
 sidebar.Position = UDim2.new(0, 0, 0, MH.HEAD)
 sidebar.BackgroundColor3 = BANANA_SIDEBAR
-sidebar.BackgroundTransparency = 0.12
+sidebar.BackgroundTransparency = 0.15
 sidebar.BorderSizePixel = 0
 sidebar.Parent = mainFrame
 
@@ -4130,7 +4164,7 @@ local function createToggleFeature(parentPage, featureId, title, subTitle, layou
     local card = Instance.new("Frame")
     card.Size = UDim2.new(1, 0, 0, hasSub and 50 or 36)
     card.BackgroundColor3 = BANANA_CARD
-    card.BackgroundTransparency = 0.35
+    card.BackgroundTransparency = 0.3
     card.LayoutOrder = layoutOrder
     card.Parent = parentPage
     addCorner(card, 6)
@@ -8696,7 +8730,7 @@ MH.maxBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-toggleBtn.MouseButton1Click:Connect(toggleMenu)
+toggleBtn.MouseButton1Click:Connect(function() if _G.MHBtnDragged then return end toggleMenu() end)
 -- Nút ✕: hỏi xác nhận rồi XÓA hẳn menu (muốn chỉ ẩn thì dùng nút nổi toggle)
 do
     local confirm = Instance.new("Frame")
@@ -11904,16 +11938,60 @@ end
 function FA.fruitM1(tool, hrp, targetPos)
     local r = FA.getFruitRemote(tool)
     if not r then return false end
-    local dir = Vector3.new(0, 0, -1)
+    local dir = Vector3.new(0, -1, 0)
     if hrp and targetPos then
+        -- [FIX kéo quái lên cao] M1 trái ác quỷ đẩy/hút quái THEO HƯỚNG bắn. Trước đây hướng bắn chéo lên/xuống
+        -- tuỳ độ cao nên nhiều trái (Magma, Light, Rubber...) hất quái bay lên. Giờ bắn gần như thẳng xuống đất
+        -- (chỉ lệch ngang 15%) -> đòn đánh ép quái xuống thay vì nâng lên.
         local d = targetPos - hrp.Position
-        if d.Magnitude > 0.01 then dir = d.Unit
-        else dir = hrp.CFrame.LookVector end
-    elseif hrp then
-        dir = hrp.CFrame.LookVector
+        local flat = Vector3.new(d.X, 0, d.Z)
+        if flat.Magnitude > 0.01 then dir = (Vector3.new(0, -1, 0) + flat.Unit * 0.15).Unit end
     end
+    FA._fruitAt = os.clock()
     local ok = pcall(function() r:FireServer(dir, 1) end)
     return ok
+end
+
+-- [FIX kéo quái lên cao] Chống quái bị hất bay: khi đang đánh bằng trái ác quỷ, quái gần mình mà bị nâng khỏi mặt đất
+-- (vận tốc Y lớn hoặc cao hơn mặt đất > 8 studs) thì đặt lại xuống sát đất ngay. Tắt: FA.antiLift = false
+FA.antiLift = true
+do
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    local last = 0
+    RunService.Heartbeat:Connect(function()
+        if FA.antiLift == false then return end
+        if os.clock() - (FA._fruitAt or 0) > 2 then return end   -- chỉ khi vừa dùng M1 trái ác quỷ
+        if os.clock() - last < 0.04 then return end
+        last = os.clock()
+        local ch = LocalPlayer.Character
+        local myHrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local ef = workspace:FindFirstChild("Enemies")
+        if not myHrp or not ef then return end
+        rp.FilterDescendantsInstances = { ef, ch }
+        local n = 0
+        for _, mob in ipairs(ef:GetChildren()) do
+            local mh = mob:FindFirstChild("HumanoidRootPart")
+            local hum = mob:FindFirstChildOfClass("Humanoid")
+            if mh and hum and hum.Health > 0 and (mh.Position - myHrp.Position).Magnitude <= 120 then
+                local vy = mh.AssemblyLinearVelocity.Y
+                if vy > 14 then
+                    local res = workspace:Raycast(mh.Position, Vector3.new(0, -400, 0), rp)
+                    if res then
+                        mh.AssemblyLinearVelocity = Vector3.zero
+                        local lift = mh.Position.Y - res.Position.Y
+                        if lift > 8 then
+                            mh.CFrame = CFrame.new(mh.Position.X, res.Position.Y + 3, mh.Position.Z) * (mh.CFrame - mh.CFrame.Position)
+                        end
+                    else
+                        mh.AssemblyLinearVelocity = Vector3.new(mh.AssemblyLinearVelocity.X, -10, mh.AssemblyLinearVelocity.Z)
+                    end
+                    n = n + 1
+                    if n >= 6 then break end
+                end
+            end
+        end
+    end)
 end
 
 -- M1 SÚNG ẢO: không click chuột / không click màn hình.
@@ -12149,6 +12227,105 @@ function FA.gunClick(tool, targets)
     -- gunM1 đã thực hiện đủ chuỗi click M1 (aim ảo + click ảo + Activate) theo nhịp riêng; chỉ gọi lại nó.
     if not FA.gunClickEnabled or not FA.isGunTool(tool) then return false end
     return FA.gunM1(tool, nil, targets)
+end
+
+-- =========================================================
+-- [MỚI] FARM LEVEL ĐỔI BÃI NHANH: hết quái ở bãi 1 -> bay sang bãi 2 ngay, không đứng chờ hồi sinh
+--  * Gom các điểm hồi sinh (EnemySpawns) cùng tên quái quanh khu quest thành các "bãi" (cách nhau > 120 studs)
+--  * Bãi hiện tại không còn quái sống > 1.2s -> chuyển sang bãi kế tiếp (ưu tiên bãi đang có quái đã tải)
+--  * Tắt tính năng: _G.CampRotate = false
+-- =========================================================
+Q.camp = { idx = 1, key = nil, emptySince = nil, camps = nil, campsAt = 0, campsKey = nil }
+local function campNorm(n)
+    local x = string.lower(tostring(n))
+    x = string.gsub(x, "%s*%[.-%]%s*$", "")
+    x = string.gsub(x, "possessed", "posessed")
+    return x
+end
+function Q.getCamps(mobName, nearPos)
+    local C = Q.camp
+    local key = tostring(mobName) .. "|" .. (nearPos and (math.floor(nearPos.X / 100) .. "," .. math.floor(nearPos.Z / 100)) or "?")
+    if C.camps and C.campsKey == key and tick() - C.campsAt < 15 then return C.camps end
+    local want = campNorm(mobName)
+    local wo = workspace:FindFirstChild("_WorldOrigin")
+    local spawns = wo and wo:FindFirstChild("EnemySpawns")
+    local camps = {}
+    if spawns then
+        for _, sp in ipairs(spawns:GetChildren()) do
+            if campNorm(sp.Name) == want then
+                local pos
+                if sp:IsA("BasePart") then pos = sp.Position else
+                    local ok, cf = pcall(function() return sp:GetPivot() end)
+                    pos = ok and cf and cf.Position or nil
+                end
+                if pos and (not nearPos or (pos - nearPos).Magnitude <= 1500) then
+                    local placed = false
+                    for _, c in ipairs(camps) do
+                        if (c.pos - pos).Magnitude <= 120 then
+                            c.n = c.n + 1
+                            c.pos = (c.pos * (c.n - 1) + pos) / c.n
+                            placed = true
+                            break
+                        end
+                    end
+                    if not placed then camps[#camps + 1] = { pos = pos, n = 1 } end
+                end
+            end
+        end
+    end
+    C.camps, C.campsKey, C.campsAt = camps, key, tick()
+    return camps
+end
+local function campAlive(mobName, center, radius)
+    local ef = workspace:FindFirstChild("Enemies")
+    if not ef then return 0 end
+    local want, n = campNorm(mobName), 0
+    for _, m in ipairs(ef:GetChildren()) do
+        local h = m:FindFirstChildOfClass("Humanoid")
+        local r = m:FindFirstChild("HumanoidRootPart")
+        if h and r and h.Health > 0 and campNorm(m.Name) == want and (r.Position - center).Magnitude <= radius then n = n + 1 end
+    end
+    return n
+end
+-- Trả về toạ độ bãi cần tới (nil nếu chỉ có 1 bãi -> dùng cách cũ)
+function Q.pickCamp(mobName, nearPos)
+    if _G.CampRotate == false or not mobName then return nil end
+    local C = Q.camp
+    local camps = Q.getCamps(mobName, nearPos)
+    if #camps < 2 then return nil end
+    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if C.key ~= tostring(mobName) then
+        C.key, C.emptySince = tostring(mobName), nil
+        -- bắt đầu ở bãi gần người chơi nhất
+        local bd = math.huge
+        for i, c in ipairs(camps) do
+            local d = hrp and (c.pos - hrp.Position).Magnitude or 0
+            if d < bd then bd, C.idx = d, i end
+        end
+    end
+    if C.idx > #camps then C.idx = 1 end
+    local cur = camps[C.idx]
+    if campAlive(mobName, cur.pos, 130) > 0 then
+        C.emptySince = nil
+        return cur.pos
+    end
+    -- bãi này chưa thấy quái: chỉ coi là "hết" khi đã tới nơi (tránh đổi bãi khi đang bay tới)
+    local near = hrp and (hrp.Position - cur.pos).Magnitude <= 160
+    if not near then C.emptySince = nil return cur.pos end
+    C.emptySince = C.emptySince or tick()
+    if tick() - C.emptySince >= 1.2 then
+        C.emptySince = nil
+        -- ưu tiên bãi khác đang có quái đã tải, không có thì bãi kế tiếp theo vòng
+        local nextIdx
+        for step = 1, #camps - 1 do
+            local i = ((C.idx - 1 + step) % #camps) + 1
+            if campAlive(mobName, camps[i].pos, 130) > 0 then nextIdx = i break end
+        end
+        C.idx = nextIdx or ((C.idx % #camps) + 1)
+        cur = camps[C.idx]
+        pcall(function() LocalPlayer:RequestStreamAroundAsync(cur.pos) end) -- tải sẵn quái ở bãi mới
+    end
+    return cur.pos
 end
 
 local function performFastAttackV3()
@@ -14225,7 +14402,7 @@ _G.MHSpawn(function()
                         local destinationPos = nil
                         if selectedFarmTarget == "Auto Level" then
                             local qName, qLevel, qMob, qNpcPos, qMobPos = GetQuestData()
-                            destinationPos = GetQuestMobSpawn(qMob, qMobPos) or qMobPos or qNpcPos
+                            destinationPos = Q.pickCamp(qMob, qMobPos) or GetQuestMobSpawn(qMob, qMobPos) or qMobPos or qNpcPos
                         elseif selectedFarmTarget == "Cake Prince" then
                             if isCakePrinceReady then
                                 -- Cổng mở: bay tới cổng; tới nơi sẽ liên tục thử chui vào (Q.cakeEnterGate) tới khi boss xuất hiện.
@@ -16061,7 +16238,7 @@ do
             local header = Instance.new("TextButton")
             header.Size = UDim2.new(1, 0, 0, 32)
             header.BackgroundColor3 = Color3.fromRGB(25, 27, 34)
-            header.BackgroundTransparency = 0.08
+            header.BackgroundTransparency = 0.1
             header.BorderSizePixel = 0
             header.AutoButtonColor = false
             header.Text = ""
@@ -16261,7 +16438,7 @@ do
             local card = Instance.new("Frame")
             card.Size = UDim2.new(1, 0, 0, 28)
             card.BackgroundColor3 = Color3.fromRGB(31, 31, 36)
-            card.BackgroundTransparency = 0.08
+            card.BackgroundTransparency = 0.3
             card.LayoutOrder = nextOrder()
             card.Parent = statusPage
             addCorner(card, 7)
@@ -16498,7 +16675,7 @@ do
             panel.Name = "MultiStatsPanel"
             panel.Size = UDim2.new(1, -4, 0, 172)
             panel.BackgroundColor3 = Color3.fromRGB(25, 27, 34)
-            panel.BackgroundTransparency = 0.08
+            panel.BackgroundTransparency = 0.15
             panel.BorderSizePixel = 0
             panel.LayoutOrder = order
             panel.Parent = settingsPage
