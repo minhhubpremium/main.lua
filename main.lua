@@ -11643,14 +11643,41 @@ local function getTargetEnemy()
     return closestEnemy
 end
 
+-- [TỐI ƯU] nhớ kết quả theo (sea, tên) để không phải lower()+find() mỗi frame cho từng quái
+local __bossMemo = {}
 local function isMobBoss(mobName)
+    local key = tostring(currentSeaIndex) .. "|" .. mobName
+    local m = __bossMemo[key]
+    if m ~= nil then return m end
     local lowerName = string.lower(mobName)
+    local res = false
     for _, bName in ipairs(seaBosses[currentSeaIndex] or {}) do
-        if string.find(lowerName, string.lower(bName), 1, true) then
-            return true
+        if string.find(lowerName, string.lower(bName), 1, true) then res = true break end
+    end
+    __bossMemo[key] = res
+    return res
+end
+
+-- [TỐI ƯU] Ảnh chụp danh sách quái còn sống, dùng CHUNG cho gom quái / Fast Attack / chống kéo quái lên cao.
+-- Trước đây mỗi phần tự GetChildren() + FindFirstChild riêng nhiều lần mỗi giây; giờ quét 1 lần / 0.05s.
+FA._snap, FA._snapAt = {}, 0
+function FA.snapshot()
+    local now = os.clock()
+    if now - FA._snapAt < 0.05 then return FA._snap end
+    FA._snapAt = now
+    local out = {}
+    local ef = workspace:FindFirstChild("Enemies")
+    if ef then
+        for _, m in ipairs(ef:GetChildren()) do
+            if m:IsA("Model") then
+                local hum = m:FindFirstChildOfClass("Humanoid")
+                local h = m:FindFirstChild("HumanoidRootPart")
+                if hum and h and hum.Health > 0 then out[#out + 1] = { model = m, hrp = h, hum = hum } end
+            end
         end
     end
-    return false
+    FA._snap = out
+    return out
 end
 
 -- =========================================================--
@@ -11679,7 +11706,8 @@ RunService.Heartbeat:Connect(function(deltaTime)
         end)
     end
 
-    for _, mob in pairs(enemiesFolder:GetChildren()) do
+    for _, snapE in ipairs(FA.snapshot()) do
+        local mob = snapE.model
         if broughtCount >= (math.max(maxBringCount, maxAttackTargets) - 1) then break end
 
         if mob ~= targetEnemy and mob:FindFirstChild("HumanoidRootPart") and mob:FindFirstChild("Humanoid") and mob.Humanoid.Health > 0 then
@@ -11876,9 +11904,7 @@ local function getAliveAttackTargets(maxTargets)
     if enemiesFolder then
         -- Quét các model trực tiếp để giữ vòng Fast Attack nhẹ; mục tiêu boss lồng sâu
         -- được thêm riêng ở dưới thông qua targetEnemy.
-        for _, mob in ipairs(enemiesFolder:GetChildren()) do
-            if mob:IsA("Model") then addAttackCandidate(mob) end
-        end
+        for _, e in ipairs(FA.snapshot()) do addAttackCandidate(e.model) end
     end
 
     -- Luôn xét mục tiêu chính đang được farm, kể cả khi boss chưa nằm trực tiếp
@@ -11959,39 +11985,44 @@ do
     local rp = RaycastParams.new()
     rp.FilterType = Enum.RaycastFilterType.Exclude
     local last = 0
-    RunService.Heartbeat:Connect(function()
+    local function clamp()
         if FA.antiLift == false then return end
-        if os.clock() - (FA._fruitAt or 0) > 2 then return end   -- chỉ khi vừa dùng M1 trái ác quỷ
-        if os.clock() - last < 0.04 then return end
+        -- chạy khi đang farm hoặc vừa dùng M1 trái ác quỷ
+        if not (FA.isFarming() or os.clock() - (FA._fruitAt or 0) < 3) then return end
+        if os.clock() - last < 0.03 then return end
         last = os.clock()
         local ch = LocalPlayer.Character
         local myHrp = ch and ch:FindFirstChild("HumanoidRootPart")
         local ef = workspace:FindFirstChild("Enemies")
         if not myHrp or not ef then return end
         rp.FilterDescendantsInstances = { ef, ch }
-        local n = 0
-        for _, mob in ipairs(ef:GetChildren()) do
-            local mh = mob:FindFirstChild("HumanoidRootPart")
-            local hum = mob:FindFirstChildOfClass("Humanoid")
-            if mh and hum and hum.Health > 0 and (mh.Position - myHrp.Position).Magnitude <= 120 then
-                local vy = mh.AssemblyLinearVelocity.Y
-                if vy > 14 then
-                    local res = workspace:Raycast(mh.Position, Vector3.new(0, -400, 0), rp)
-                    if res then
-                        mh.AssemblyLinearVelocity = Vector3.zero
-                        local lift = mh.Position.Y - res.Position.Y
-                        if lift > 8 then
-                            mh.CFrame = CFrame.new(mh.Position.X, res.Position.Y + 3, mh.Position.Z) * (mh.CFrame - mh.CFrame.Position)
-                        end
-                    else
-                        mh.AssemblyLinearVelocity = Vector3.new(mh.AssemblyLinearVelocity.X, -10, mh.AssemblyLinearVelocity.Z)
-                    end
-                    n = n + 1
-                    if n >= 6 then break end
+        local mobs = {}
+        for _, e in ipairs(FA.snapshot()) do
+            local mob, mh = e.model, e.hrp
+            if mh.Parent and not isMobBoss(mob.Name) then
+                local d = (Vector3.new(mh.Position.X, 0, mh.Position.Z) - Vector3.new(myHrp.Position.X, 0, myHrp.Position.Z)).Magnitude
+                if d <= 150 then mobs[#mobs + 1] = { mh = mh, d = d } end
+            end
+        end
+        table.sort(mobs, function(x, y) return x.d < y.d end)
+        for i = 1, math.min(#mobs, 10) do
+            local mh = mobs[i].mh
+            local res = workspace:Raycast(mh.Position + Vector3.new(0, 2, 0), Vector3.new(0, -500, 0), rp)
+            if res then
+                local lift = mh.Position.Y - res.Position.Y
+                -- HRP quái đứng đất cao ~3 studs; cao hơn 5.5 là đang bị kéo/hất lên -> đặt lại xuống đất
+                if lift > 5.5 then
+                    mh.AssemblyLinearVelocity = Vector3.zero
+                    mh.AssemblyAngularVelocity = Vector3.zero
+                    mh.CFrame = CFrame.new(mh.Position.X, res.Position.Y + 3, mh.Position.Z) * (mh.CFrame - mh.CFrame.Position)
+                elseif mh.AssemblyLinearVelocity.Y > 10 then
+                    mh.AssemblyLinearVelocity = Vector3.new(mh.AssemblyLinearVelocity.X, 0, mh.AssemblyLinearVelocity.Z)
                 end
             end
         end
-    end)
+    end
+    RunService.Heartbeat:Connect(function() pcall(clamp) end)
+    RunService.Stepped:Connect(function() pcall(clamp) end)
 end
 
 -- M1 SÚNG ẢO: không click chuột / không click màn hình.
@@ -12421,7 +12452,7 @@ function FA.hoverH()
     local h = (farmDistanceHeight and farmDistanceHeight > 0) and farmDistanceHeight or 35
     -- Trái Ác Quỷ dùng cùng độ cao với Melee / Sword (theo thanh "Độ cao Farm").
     -- Muốn hạ thấp riêng khi cầm fruits: đặt _G.FruitHoverHeight = số (mặc định: không dùng).
-    local fh = tonumber(_G.FruitHoverHeight)
+    local fh = tonumber(_G.FruitHoverHeight) or 25   -- [FIX] trái ác quỷ có tầm ngắn: tối đa 25 studs trên đầu quái (không bay quá cao)
     if fh then
         local ch = LocalPlayer.Character
         local tl = ch and ch:FindFirstChildOfClass("Tool")
