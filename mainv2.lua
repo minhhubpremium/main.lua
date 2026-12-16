@@ -672,6 +672,13 @@ do
         for _, q in ipairs(list) do
             if level >= q[1] then pick = q else break end
         end
+        -- Nếu Submerged Island chưa mở khóa (NPC tàu ngầm từ chối), tiếp tục
+        -- nhiệm vụ cao nhất đã mở ở Tiki Outpost. Sau cooldown hệ thống sẽ thử lại.
+        if World3 and level >= 2600 and type(Q) == "table"
+            and (Q.submergedLockedUntil or 0) > tick() then
+            return "TikiQuest3", 2, "Skull Slayer",
+                V( -16658.09, 110.27, 1579.21), V(-16818.82, 71.27, 1635.02)
+        end
         -- tên quest, số quest, tên quái, vị trí NPC, vị trí quái
         return pick[2], pick[3], pick[4], pick[5], pick[6]
     end
@@ -784,6 +791,114 @@ Q = {
     killsSinceAccept = 0,
     hookedMobs = setmetatable({}, {__mode = "k"}),
 }
+
+-- =========================================================
+-- AUTO LEVEL ROUTE RESOLVER (LEVEL 1 -> 2800)
+-- Chọn quest theo Sea + Level, đồng thời gắn tên đảo để nhận diện
+-- đảo đích và kiểm tra nhân vật đã tới đúng khu NPC / khu quái chưa.
+-- =========================================================
+Q.LEVEL_ISLAND_RADIUS = 1750
+Q.lastLevelRouteLogKey = nil
+Q.lastLevelIslandState = nil
+Q.QUEST_ISLAND_BY_NAME = {
+    BanditQuest1 = "Starter Island",
+    JungleQuest = "Jungle",
+    BuggyQuest1 = "Pirate Village",
+    DesertQuest = "Desert",
+    SnowQuest = "Frozen Village",
+    MarineQuest2 = "Marine Fortress",
+    SkyQuest = "Skylands",
+    PrisonerQuest = "Prison",
+    ColosseumQuest = "Colosseum",
+    MagmaQuest = "Magma Village",
+    FishmanQuest = "Underwater City",
+    SkyExp1Quest = "Upper Skylands",
+    SkyExp2Quest = "Upper Skylands",
+    FountainQuest = "Fountain City",
+    Area1Quest = "Kingdom of Rose",
+    Area2Quest = "Kingdom of Rose",
+    MarineQuest3 = "Green Zone",
+    ZombieQuest = "Graveyard",
+    SnowMountainQuest = "Snow Mountain",
+    IceSideQuest = "Hot and Cold",
+    FireSideQuest = "Hot and Cold",
+    ShipQuest1 = "Cursed Ship",
+    ShipQuest2 = "Cursed Ship",
+    FrostQuest = "Ice Castle",
+    ForgottenQuest = "Forgotten Island",
+    PiratePortQuest = "Port Town",
+    AmazonQuest = "Hydra Island",
+    AmazonQuest2 = "Hydra Island",
+    MarineTreeIsland = "Great Tree",
+    DeepForestIsland3 = "Floating Turtle",
+    DeepForestIsland = "Floating Turtle",
+    DeepForestIsland2 = "Floating Turtle",
+    HauntedQuest1 = "Haunted Castle",
+    HauntedQuest2 = "Haunted Castle",
+    NutQuest1 = "Peanut Land",
+    IceCreamIslandQuest = "Ice Cream Land",
+    CakeQuest1 = "Cake Land",
+    CakeQuest2 = "Cake Land",
+    ChocQuest1 = "Chocolate Land",
+    ChocQuest2 = "Chocolate Land",
+    CandyQuest1 = "Candy Cane Land",
+    TikiQuest1 = "Tiki Outpost",
+    TikiQuest2 = "Tiki Outpost",
+    TikiQuest3 = "Tiki Outpost",
+    SubmergedQuest1 = "Submerged Island",
+    SubmergedQuest2 = "Submerged Island",
+    SubmergedQuest3 = "Submerged Island",
+}
+
+function Q.getLevelRoute()
+    local questName, questIndex, mobName, npcPos, mobPos = GetQuestData()
+    if not questName or not mobName or not npcPos or not mobPos then return nil end
+    local seaName = World1 and "Sea 1" or (World2 and "Sea 2" or "Sea 3")
+    return {
+        level = getLevel(),
+        sea = seaName,
+        island = Q.QUEST_ISLAND_BY_NAME[questName] or ("Island for " .. tostring(questName)),
+        questName = questName,
+        questIndex = questIndex,
+        mobName = mobName,
+        npcPos = npcPos,
+        mobPos = mobPos,
+        key = table.concat({tostring(questName), tostring(questIndex), tostring(mobName)}, "|")
+    }
+end
+
+-- Nhận diện đang ở đúng đảo mục tiêu dựa trên khoảng cách tới NPC nhiệm vụ
+-- và khu vực spawn của quái. Không dựa vào tên đảo hiển thị nên vẫn hoạt động
+-- khi map đang stream hoặc NPC chưa được load vào workspace.
+function Q.detectLevelIsland(route, playerPos, resolvedNpcPos)
+    if not route or not playerPos then return false, math.huge, "unknown" end
+    local npcAnchor = resolvedNpcPos or route.npcPos
+    local npcDistance = (playerPos - npcAnchor).Magnitude
+    local mobDistance = (playerPos - route.mobPos).Magnitude
+    local nearestDistance = math.min(npcDistance, mobDistance)
+    local nearestAnchor = npcDistance <= mobDistance and "NPC" or "MobSpawn"
+    return nearestDistance <= Q.LEVEL_ISLAND_RADIUS, nearestDistance, nearestAnchor
+end
+
+function Q.logLevelRoute(route, resolvedNpcPos)
+    if not route then return end
+    local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local pos = root and root.Position
+    local atIsland, distance, anchor = Q.detectLevelIsland(route, pos, resolvedNpcPos)
+    local npcDistance = pos and (pos - (resolvedNpcPos or route.npcPos)).Magnitude or math.huge
+    if Q.lastLevelRouteLogKey ~= route.key or Q.lastLevelIslandState ~= atIsland then
+        Q.lastLevelRouteLogKey = route.key
+        Q.lastLevelIslandState = atIsland
+        Q.qlog(string.format(
+            "[AutoLevel] Lv.%d | %s | %s | Quest %s #%s | Mob: %s | %s | cách NPC %.0f studs",
+            route.level, route.sea, route.island, route.questName,
+            tostring(route.questIndex), route.mobName,
+            atIsland and ("ĐÃ Ở ĐÚNG ĐẢO (" .. anchor .. ")") or "CHƯA Ở ĐÚNG ĐẢO - ĐANG TỚI NPC",
+            npcDistance
+        ))
+    end
+    return atIsland, distance, npcDistance
+end
 
 function Q.qlog(...)
     if Q.QUEST_DEBUG then print("[Quest]", ...) end
@@ -2368,6 +2483,9 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
         local function confirmedEntry()
             submergedTravelBusy = false
             submergedTravelAttempts = 0
+            Q.submergedUnlocked = true
+            Q.submergedLockedUntil = 0
+            Q.submergedDeniedCount = 0
             if Q.SUB and Q.SUB.set then Q.SUB.set("Đã xuống đảo dưới nước") end
             Q.qlog("Submerged: xác nhận đã xuống đảo dưới nước")
             return false
@@ -2375,8 +2493,11 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
 
         local function accessDenied()
             local txt = string.lower(Q.submergedDialogText())
+            local mentionsTyrant = string.find(txt, "tyrant", 1, true) ~= nil
+                and (string.find(txt, "defeat", 1, true) ~= nil or string.find(txt, "need", 1, true) ~= nil)
             return string.find(txt, "occupied", 1, true) ~= nil
                 or string.find(txt, "so many bandits", 1, true) ~= nil
+                or mentionsTyrant
         end
 
         local function waitForEntry(seconds)
@@ -2514,8 +2635,11 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
         end
 
         if accessDenied() then
-            Q.qlog("Submerged: NPC từ chối chuyến đi; có thể chưa mở khóa hoặc chưa đủ điều kiện")
-            if Q.SUB and Q.SUB.set then Q.SUB.set("NPC từ chối: kiểm tra điều kiện mở khóa đảo") end
+            Q.submergedUnlocked = false
+            Q.submergedDeniedCount = (Q.submergedDeniedCount or 0) + 1
+            Q.submergedLockedUntil = tick() + 120
+            Q.qlog("Submerged: NPC từ chối chuyến đi -> tạm quay về Tiki Outpost farm Skull Slayer trong 120 giây")
+            if Q.SUB and Q.SUB.set then Q.SUB.set("Chưa mở khóa Submerged - tạm farm Tiki Outpost") end
             submergedTravelBusy = false
             submergedTravelLast = tick() + 20
             return true
@@ -2533,8 +2657,11 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
 
         if isInsideSubmerged() or waitForEntry(10) then return confirmedEntry() end
         if accessDenied() then
-            Q.qlog("Submerged: NPC từ chối chuyến đi; kiểm tra điều kiện mở khóa")
-            if Q.SUB and Q.SUB.set then Q.SUB.set("NPC từ chối: kiểm tra điều kiện mở khóa đảo") end
+            Q.submergedUnlocked = false
+            Q.submergedDeniedCount = (Q.submergedDeniedCount or 0) + 1
+            Q.submergedLockedUntil = tick() + 120
+            Q.qlog("Submerged: NPC từ chối -> trở lại quest Skull Slayer ở Tiki Outpost trong 120 giây")
+            if Q.SUB and Q.SUB.set then Q.SUB.set("Chưa mở khóa Submerged - tạm farm Tiki Outpost") end
             submergedTravelLast = tick() + 20
         else
             Q.qlog("Submerged: chưa xác nhận được vị trí dưới nước; sẽ thử lại")
@@ -2990,11 +3117,16 @@ function Q.approachQuestNpc(npcPos)
         task.wait(0.2)
     end
     local hrp = myHrp()
-    return hrp ~= nil and (hrp.Position - npcPos).Magnitude <= 40
+    -- Chỉ xác nhận đã tới NPC khi thực sự ở trong bán kính nhận quest (22 studs).
+    return hrp ~= nil and (hrp.Position - npcPos).Magnitude <= 22
 end
 
 local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
-    if not questName then return true end
+    -- Thiếu bất kỳ dữ liệu route nào thì dừng an toàn, tuyệt đối không xem là đã có quest.
+    if not questName or not mobName or not questNpcPos then
+        Q.qlog("Auto Level: dữ liệu quest chưa đầy đủ; tạm dừng farm để tránh đánh sai đảo")
+        return false
+    end
     local key = Q.makeQuestIdentity(questName, questLevel, mobName)
     questNpcPos = Q.ResolveQuestNpc(questName, questNpcPos, mobName, questLevel)
     Q.currentQuestMobName = mobName
@@ -3003,30 +3135,53 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
     -- (quest cũ còn sót / đổi level) thì hủy để nhận đúng quest của quái hiện tại.
     if HasQuest() then
         local match = Q.activeQuestMatches(mobName)
-        -- KHÔNG hủy quest Elite Hunter (và các luồng quest riêng) - trước đây gây vòng lặp Abandon/nhận lại.
+        if match == nil then
+            -- GUI mới có thể không dùng Main.Quest; thử đọc objective toàn PlayerGui.
+            local okGeneric, genericFound = pcall(Q.genericQuestScan, mobName)
+            if okGeneric and genericFound then match = true end
+        end
+
+        -- Không được chiếm hoặc hủy nhiệm vụ của hệ thống khác; chờ hệ thống đó hoàn tất.
         local otherQuest = _G.EliteHunter == true or _G.EliteBusy == true
         if not otherQuest then
             local okE, eq = pcall(function() return EH.questState() end)
             otherQuest = okE and eq == true
         end
-        -- Mỗi quest chỉ hủy tối đa 2 lần để chắc chắn không lặp vô hạn.
-        Q.abandonCount = Q.abandonCount or {}
-        if otherQuest or (Q.abandonCount[key] or 0) >= 2 then match = true end
-        if match == false and tick() - Q.questAcceptedAt > 8 then
-            Q.mismatchCount = (Q.mismatchCount or 0) + 1
-            if Q.mismatchCount >= 3 and tick() - (Q.lastAbandonAt or 0) > 15 then
-                Q.mismatchCount = 0
-                Q.lastAbandonAt = tick()
-                Q.abandonCount[key] = (Q.abandonCount[key] or 0) + 1
-                Q.qlog("Quest đang hiện KHÔNG phải của", tostring(mobName), "-> hủy quest cũ để nhận đúng quest")
-                local cf0 = getCommF()
-                if cf0 then pcall(function() cf0:InvokeServer("AbandonQuest") end) end
-                Q.lastQuestSeen = 0
-                Q.acceptedQuestKey = nil
-                Q.lastQuestAttempt = 0
-                task.wait(0.6)
-                return false
+        if otherQuest then
+            Q.qlog("Đang có nhiệm vụ của hệ thống khác; Auto Level chờ, không đánh sai mục tiêu")
+            return false
+        end
+
+        -- Nếu phát hiện GUI quest nhưng không đọc được objective, chờ thay vì giả định đúng quest.
+        if match == nil then
+            if tick() - (Q.lastUnknownQuestLogAt or 0) > 5 then
+                Q.lastUnknownQuestLogAt = tick()
+                Q.qlog("Đã thấy quest nhưng chưa nhận diện được tên quái; chờ GUI cập nhật")
             end
+            return false
+        end
+
+        -- Dùng cooldown 15 giây giữa các lần hủy để tránh spam remote,
+        -- nhưng vẫn cho phép thử lại nếu server giữ quest cũ.
+        Q.abandonCount = Q.abandonCount or {}
+        if match == false then
+            -- Không được đánh quái theo quest mới khi GUI vẫn đang hiển thị quest cũ.
+            if tick() - Q.questAcceptedAt > 8 then
+                Q.mismatchCount = (Q.mismatchCount or 0) + 1
+                if Q.mismatchCount >= 3 and tick() - (Q.lastAbandonAt or 0) > 15 then
+                    Q.mismatchCount = 0
+                    Q.lastAbandonAt = tick()
+                    Q.abandonCount[key] = (Q.abandonCount[key] or 0) + 1
+                    Q.qlog("Quest đang hiện KHÔNG phải của", tostring(mobName), "-> hủy quest cũ để nhận đúng quest")
+                    local cf0 = getCommF()
+                    if cf0 then pcall(function() cf0:InvokeServer("AbandonQuest") end) end
+                    Q.lastQuestSeen = 0
+                    Q.acceptedQuestKey = nil
+                    Q.lastQuestAttempt = 0
+                    task.wait(0.6)
+                end
+            end
+            return false
         else
             Q.mismatchCount = 0
         end
@@ -3057,7 +3212,10 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
         end
     end
 
-    if tick() < Q.questGiveUpUntil then return true end
+    if tick() < Q.questGiveUpUntil then
+        task.wait(0.2)
+        return false -- đang chờ thử lại NPC; tuyệt đối chưa được chuyển sang đánh quái
+    end
     if tick() - Q.lastQuestAttempt < Q.QUEST_RETRY_DELAY then return false end
 
     local character = LocalPlayer.Character
@@ -3069,7 +3227,11 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
     if Q.enterIfNeeded(hrp, questNpcPos, "quest") then return false end
 
     local commF = getCommF()
-    if not commF then return true end
+    if not commF then
+        Q.qlog("Đang chờ Remote CommF_ tải xong; chưa farm khi chưa nhận quest")
+        task.wait(0.35)
+        return false
+    end
 
     if (hrp.Position - questNpcPos).Magnitude > 22 then
         Q.qlog("Cần nhận quest mới -> bay tới NPC:", questName, questLevel)
@@ -3078,7 +3240,15 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
         if not autoFarmEnabled then stopAllFlying() return false end
         hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         if not hrp then return false end
-        if HasQuest() then Q.lastQuestSeen = tick(); return true end
+        if HasQuest() then
+            local activeMatch = Q.activeQuestMatches(mobName)
+            if activeMatch == nil then
+                local okGeneric, genericFound = pcall(Q.genericQuestScan, mobName)
+                if okGeneric and genericFound then activeMatch = true end
+            end
+            if activeMatch == true then Q.lastQuestSeen = tick(); return true end
+            if activeMatch == false then return false end
+        end
         if not arrived then
             Q.qlog("Chưa tới sát NPC, thử lại:", math.floor((hrp.Position - questNpcPos).Magnitude), "studs")
             return false
@@ -3089,7 +3259,9 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
     Q.lastQuestAttempt = tick()
     Q.questAttempts += 1
     Q.qlog("StartQuest", questName, questLevel, "(lần " .. Q.questAttempts .. ")")
-    local okCall = pcall(function() commF:InvokeServer("StartQuest", questName, questLevel) end)
+    local okCall, questReply = pcall(function()
+        return commF:InvokeServer("StartQuest", questName, questLevel)
+    end)
 
     -- Chờ GUI quest hiện ra (tối đa 4s)
     local t0 = tick()
@@ -3100,7 +3272,18 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
         task.wait(0.15)
     end
 
+    local expectedQuestVisible = false
     if HasQuest() then
+        local activeMatch = Q.activeQuestMatches(mobName)
+        if activeMatch == true then
+            expectedQuestVisible = true
+        elseif activeMatch == nil then
+            local okGeneric, genericFound = pcall(Q.genericQuestScan, mobName)
+            expectedQuestVisible = okGeneric and genericFound == true
+        end
+    end
+
+    if expectedQuestVisible then
         Q.questAttempts = 0
         Q.acceptedQuestKey = key
         Q.questAcceptedAt = tick()
@@ -3120,8 +3303,9 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
         return true
     end
 
-    if okCall and not Q.guiDetectionWorks then
-        -- Gọi remote không lỗi nhưng không đọc được GUI -> coi như đã nhận, dùng chế độ đếm quái
+    if okCall and questReply ~= false and not Q.guiDetectionWorks then
+        -- GUI của client không đọc được: chỉ dùng dự phòng sau khi đã tới sát NPC và
+        -- StartQuest không trả về false. Nếu server từ chối thì phải tiếp tục thử lại.
         Q.questAttempts = 0
         Q.acceptedQuestKey = key
         Q.questAcceptedAt = tick()
@@ -3136,19 +3320,33 @@ local function claimQuestCore(questName, questLevel, mobName, questNpcPos)
 
     if Q.questAttempts >= 3 then
         Q.questAttempts = 0
-        Q.questGiveUpUntil = tick() + 20
+        Q.questGiveUpUntil = tick() + 5
         Q.npcLearned[key] = nil          -- vị trí NPC đang dùng có thể sai -> dò lại ở lần sau
         Q.npcListAt = 0
-        Q.qlog("Nhận quest thất bại 3 lần, bỏ qua 20s để farm")
-        return true
+        Q.qlog("Nhận quest thất bại 3 lần; nghỉ 5 giây rồi tiếp tục tìm NPC. Chưa nhận quest nên KHÔNG farm")
+        return false
     end
     return false
 end
 
 local function ClaimQuest()
-    if not autoQuestEnabled then return true end
-    local questName, questLevel, mobName, questNpcPos = GetQuestData()
-    return claimQuestCore(questName, questLevel, mobName, questNpcPos)
+    -- Auto Level luôn bắt buộc có quest. Nếu người dùng tắt Auto Quest trong lúc
+    -- Auto Level đang chạy, tự bật lại để không farm quái khi chưa nhận nhiệm vụ.
+    if selectedFarmTarget == "Auto Level" and not autoQuestEnabled then
+        autoQuestEnabled = true
+        if toggleUpdateFuncs["AutoQuestToggle"] then
+            pcall(toggleUpdateFuncs["AutoQuestToggle"], true)
+        end
+    end
+    if not autoQuestEnabled then return false end
+    local route = Q.getLevelRoute()
+    if not route then
+        Q.qlog("Auto Level: không tạo được route cho level hiện tại")
+        return false
+    end
+    local resolvedNpc = Q.ResolveQuestNpc(route.questName, route.npcPos, route.mobName, route.questIndex)
+    Q.logLevelRoute(route, resolvedNpc)
+    return claimQuestCore(route.questName, route.questIndex, route.mobName, route.npcPos)
 end
 
 -- HÀM TỰ ĐỘNG NHẬN QUEST TẠI ĐẢO XƯƠNG (SEA 3)
@@ -9973,7 +10171,9 @@ local function performFastAttackV3()
     if not (FA.auto or FA.isFarming()) then return end
 
     local now = tick()
-    if now - lastAttackTime < FA.interval then return end
+    local rfAura = _G.MHRaidFixed
+    local attackGap = (rfAura and rfAura.killAuraActive) and math.min(FA.interval, 0.03) or FA.interval
+    if now - lastAttackTime < attackGap then return end
     lastAttackTime = now
 
     local char = LocalPlayer.Character
@@ -11769,15 +11969,19 @@ _G.MHSpawn(function()
                     -- QUAN TRỌNG: phải vào Submerged Island TRƯỚC KHI gọi ClaimQuest().
                     -- Nếu nhận quest trước ở Tiki Outpost, quest Submerged không thể nhận được,
                     -- ClaimQuest() trả false và vòng farm return liên tục nên không bao giờ tới bước di chuyển.
-                    if selectedFarmTarget == "Auto Level" and World3 and getLevel() >= 2600 then
+                    if selectedFarmTarget == "Auto Level" and World3 and getLevel() >= 2600
+                        and (Q.submergedLockedUntil or 0) <= tick() then
                         if Q.enterIfNeeded(hrp, SUBMERGED_ENTRY_POS) then
-                            return -- đang đi tới NPC / chờ dịch chuyển / thử lại
+                            return -- đang tới Submarine Worker / chờ vào đảo / thử lại
                         end
                     end
 
                     if selectedFarmTarget == "Auto Level" then
-                        if autoQuestEnabled and not ClaimQuest() then
-                            return -- đang nhận quest, đợi xong mới đi farm
+                        -- STATE GATE: chỉ tiếp tục tới bước tìm quái sau khi quest đúng mục tiêu đã được xác nhận.
+                        if not ClaimQuest() then
+                            targetEnemy = nil
+                            if currentFlyTween then currentFlyTween:Cancel(); currentFlyTween = nil end
+                            return -- chưa ở đúng đảo / chưa tới NPC / chưa xác nhận quest: tuyệt đối chưa farm
                         end
                     elseif selectedFarmTarget == "Cake Prince" and isCakePrinceReady then
                         -- Trạng thái boss/cổng được cập nhật bởi bộ kiểm tra 4 giây; không spam remote ở vòng 0,05 giây.
@@ -15266,6 +15470,9 @@ local setRaidHold, setRaidNoclip, restoreCharacterCollision, cancelRaidFlight, s
 -- =========================================================
 local BRING_SCAN_INTERVAL = 0.28
 local BRING_MAX_TARGETS = 10
+-- Kill Aura: gom nhanh hơn và nhiều quái hơn mỗi nhịp (chỉ áp dụng cho aura)
+local AURA_PULSE_INTERVAL = 0.1   -- trước là 0.28s
+local AURA_BRING_MAX      = 25    -- trước là 10 quái/nhịp
 local BRING_MOVE_EPSILON = 4.0
 local bringNextScanAt = 0
 local bringSlots = setmetatable({}, {__mode = "k"})
@@ -15283,19 +15490,23 @@ local function refreshBringSimulationRadius()
     end)
 end
 
-local function bringMobsStable(anchorPos, radius, maxTargets, filterFn)
+local function bringMobsStable(anchorPos, radius, maxTargets, filterFn, opts)
     if typeof(anchorPos) ~= "Vector3" then return {} end
 
     local now = tick()
-    if now < bringNextScanAt then return {} end
-    bringNextScanAt = now + BRING_SCAN_INTERVAL
+    local force = opts and opts.force == true
+    if not force then
+        if now < bringNextScanAt then return {} end
+        bringNextScanAt = now + BRING_SCAN_INTERVAL
+    end
 
     local folder = workspace:FindFirstChild("Enemies")
     if not folder then return {} end
     refreshBringSimulationRadius()
 
     local scanRadius = math.max(1, tonumber(radius) or 350)
-    local limit = math.clamp(math.floor(tonumber(maxTargets) or BRING_MAX_TARGETS), 1, BRING_MAX_TARGETS)
+    local cap = (opts and tonumber(opts.cap)) or BRING_MAX_TARGETS
+    local limit = math.clamp(math.floor(tonumber(maxTargets) or BRING_MAX_TARGETS), 1, cap)
     local candidates = {}
 
     for _, mob in ipairs(folder:GetChildren()) do
@@ -15389,6 +15600,7 @@ RAID_FIXED = {
     arrivalDistance = 7,
     detectorWaitTimeout = 12,
     clickRetries = 2,
+    remoteStart = true,      -- Start từ xa: bắn ClickDetector RaidSummon2 tại chỗ, không bay tới nút
     lockHeight = 22,
     session = 0,
     running = false,
@@ -15412,7 +15624,7 @@ RAID_FIXED = {
     activeReason = nil,
     killAuraActive = false,
     killAuraRadius = 200,
-    killAuraMaxTargets = 15,
+    killAuraMaxTargets = 20,
     auraConnection = nil,
     auraHoldCF = nil,
     auraIsland = 0,
@@ -15790,21 +16002,23 @@ local function detectRaidEntry()
     return false, "NotInRaid"
 end
 
--- Chỉ cho phép bay đi farm khi nhân vật THỰC SỰ đã ở trong map Raid.
+-- Chỉ cho phép farm khi nhân vật THỰC SỰ đã ở trong map Raid (không còn ở phòng chờ).
+-- Bản cũ bắt buộc đứng trong 1500 studs quanh một đảo; nếu nhân vật ở khu spawn xa hơn
+-- hoặc script vào giữa lúc Raid đang chạy (chưa có mốc đảo) thì Auto Raid đứng chờ mãi.
+-- Giờ coi là "trong Raid" khi không ở phòng chờ và: đúng trong map Raid, hoặc có đảo trong
+-- 2500 studs, hoặc Timer Raid đang hiện.
 local function playerInsideRaid()
     local root = getPlayerRoot()
     if not root then return false end
     local lobby = getRaidRoomTarget()
     local nearLobby = lobby ~= nil and (root.Position - lobby.Position).Magnitude < 700
     if nearLobby then return false end
+    if isInRaidMap() then return true end
     for _, it in ipairs(getRealIslands()) do
-        if (it.pos - root.Position).Magnitude <= 1500 then return true end
+        if (it.pos - root.Position).Magnitude <= 2500 then return true end
     end
     local timer = getRaidTimer()
-    if timer and timer.Visible == true and lobby and (root.Position - lobby.Position).Magnitude > 1500 then
-        return true
-    end
-    return false
+    return timer ~= nil and timer.Visible == true
 end
 
 -- ---------- Bay ----------
@@ -15972,36 +16186,58 @@ local function prepareRaidRoom()
     local commF = getCommF()
     local target = getRaidRoomTarget()
     if not commF or not target then return false, "Không xác định được phòng Raid" end
-    local hrp = getPlayerRoot()
-    if not hrp then return false, "Chưa có nhân vật" end
+    if not getPlayerRoot() then return false, "Chưa có nhân vật" end
 
     unequipRaidTools()
     task.wait(0.1)
-    task.spawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(target.Position) end) end)
-
-    setRaidNoclip(true)
     cancelFarmTween()
     if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
 
+    -- START TỪ XA: chỉ cần stream khu phòng Raid để nút RaidSummon2 được tải về máy.
+    -- Không bay tới phòng nên nhân vật có thể đang ở bất kỳ đâu.
+    local function streamRoom()
+        task.spawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(target.Position) end) end)
+    end
+    streamRoom()
+
     local detector = findRaidSummonDetector()
-    if detector and detector.Parent and detector.Parent:IsA("BasePart") then
-        target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
-    elseif World3 and (hrp.Position - target.Position).Magnitude > 600 then
+    local waitUntil = tick() + 4
+    while not detector and tick() < waitUntil and raidStartEnabled() do
+        task.wait(0.4)
+        detector = findRaidSummonDetector()
+    end
+
+    local root = getPlayerRoot()
+    if not detector and World3 and root and (root.Position - target.Position).Magnitude > 600 then
         setStatus("Sea 3: requestEntrance...")
         invokeRemote(commF, 5, "requestEntrance", Vector3.new(-5075.50927734375, 314.5155029296875, -3150.0224609375))
         task.wait(0.6)
+        streamRoom()
         detector = findRaidSummonDetector()
-        if detector and detector.Parent and detector.Parent:IsA("BasePart") then
-            target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
-        end
     end
 
+    if detector and detector.Parent and detector.Parent:IsA("BasePart") then
+        target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
+    end
+
+    if detector and RAID_FIXED.remoteStart and typeof(fireclickdetector) == "function" then
+        -- Không bật noclip / giữ vị trí: nhân vật đứng yên tại chỗ, chỉ bắn nút.
+        setStatus("Start từ xa: đã tải nút RaidSummon2")
+        return true, "Remote-ready"
+    end
+
+    -- Fallback (không có fireclickdetector hoặc nút chưa tải được): bay tới phòng như cũ.
+    setRaidNoclip(true)
     setStatus(World3 and "Sea 3: tới phòng Raid" or "Sea 2: tới phòng Raid")
     if not raidFlyTo(target, flySpeed, function() return raidStartEnabled() or raidBuyEnabled() end) then
         return false, "Bay tới phòng Raid bị gián đoạn"
     end
     setRaidHold(target)
-    invokeRemote(commF, 5, "SetSpawnPoint")
+    -- SetSpawnPoint đặt điểm hồi sinh tại vị trí hiện tại: chỉ gọi khi thật sự đang ở phòng Raid.
+    local rootNow = getPlayerRoot()
+    if rootNow and (rootNow.Position - getRaidRoomTarget().Position).Magnitude < 80 then
+        invokeRemote(commF, 5, "SetSpawnPoint")
+    end
     task.wait(0.35)
     return true, "Reached the Raid room"
 end
@@ -16126,18 +16362,11 @@ local function clickRaidSummon()
 
         if isRaidActive() then return true, "Raid đang chạy" end
         if not raidStartEnabled() then return false, "Đã tắt Start Raid" end
-        if not detector then return false, "Không tìm thấy RaidSummon2 (map chưa tải - đứng gần phòng Raid)" end
-        if typeof(fireclickdetector) ~= "function" and not (okVIM and VirtualInputManager) then
-            return false, "Executor không hỗ trợ fireclickdetector/VirtualInputManager"
-        end
+        if not detector then return false, "Không tìm thấy RaidSummon2 (map chưa tải xong)" end
 
-        local buttonPart = detector.Parent
-        if buttonPart and buttonPart:IsA("BasePart") then
-            local root = getPlayerRoot()
-            if root and (root.Position - buttonPart.Position).Magnitude > 10 then
-                local nearCF = CFrame.new(buttonPart.Position + Vector3.new(0, 4, 0))
-                if raidFlyTo(nearCF, flySpeed, raidStartEnabled) then setRaidHold(nearCF) end
-            end
+        local canRemote = RAID_FIXED.remoteStart and typeof(fireclickdetector) == "function"
+        if not canRemote and not (okVIM and VirtualInputManager) then
+            return false, "Executor không hỗ trợ fireclickdetector/VirtualInputManager"
         end
 
         unequipRaidTools()
@@ -16149,7 +16378,22 @@ local function clickRaidSummon()
             if isInRaidMap() then return false, "Đã vào map Raid" end
             if isRaidActive() then return true, "Raid đang chạy" end
             detector = findRaidSummonDetector() or detector
-            setStatus("Start Raid lần " .. tostring(attempt))
+
+            -- Lần 1 bắn từ xa (không bay). Chỉ bay sát nút khi không có fireclickdetector
+            -- hoặc lần trước bị server từ chối (thường do quá xa).
+            local needNear = (not canRemote) or attempt > 1
+            if needNear then
+                local buttonPart = detector.Parent
+                if buttonPart and buttonPart:IsA("BasePart") then
+                    local root = getPlayerRoot()
+                    if root and (root.Position - buttonPart.Position).Magnitude > 10 then
+                        setStatus("Bay sát nút RaidSummon2 (lần " .. attempt .. ")")
+                        local nearCF = CFrame.new(buttonPart.Position + Vector3.new(0, 4, 0))
+                        if raidFlyTo(nearCF, flySpeed, raidStartEnabled) then setRaidHold(nearCF) end
+                    end
+                end
+            end
+            setStatus((needNear and "Start Raid" or "Start Raid từ xa") .. " lần " .. tostring(attempt))
 
             local ok, err = pcall(function()
                 unequipRaidTools()
@@ -16343,16 +16587,16 @@ function RAID_FIXED.startAura()
         if not RAID_FIXED.killAuraActive then return end
         local now = tick()
         if now < nextPulse then return end
-        nextPulse = now + BRING_SCAN_INTERVAL
+        nextPulse = now + AURA_PULSE_INTERVAL
 
         local hold = RAID_FIXED.auraHoldCF
         local islPos = getIslandPos(RAID_FIXED.auraIsland)
         if not hold or not islPos then return end
 
         local gather = Vector3.new(hold.Position.X, RAID_FIXED.auraGroundY, hold.Position.Z)
-        bringMobsStable(gather, 650, BRING_MAX_TARGETS, function(mob, mobRoot)
+        bringMobsStable(gather, 650, AURA_BRING_MAX, function(mob, mobRoot)
             return mob ~= targetEnemy and (mobRoot.Position - islPos).Magnitude <= 650
-        end)
+        end, {force = true, cap = AURA_BRING_MAX})
     end)
 end
 
@@ -16885,6 +17129,8 @@ _G.MHRaidBusy = function()
     if _G.AutoLawRaid then return true end
     if not (raidFarmEnabled() or raidStartEnabled() or raidBuyEnabled()) then return false end
     if R.running or R.starting or R.buying or R.actionBusy or R.farmWorkerActive or R.flying then return true end
+    -- Đang đứng trong map Raid mà Auto Raid bật: giữ quyền để Auto Level/Boss không kéo nhân vật đi chỗ khác.
+    if raidFarmEnabled() and not R.awaitingExit and playerInsideRaid() then return true end
     if (tonumber(R._startVerifyUntil) or 0) > tick() then return true end
     if raidFarmEnabled() and R.wasActive and not R.completed and not R.awaitingExit then return true end
     return false
