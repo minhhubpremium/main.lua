@@ -117,7 +117,7 @@ do
             -- The controller only returns a route when the current and target islands
             -- are connected by a portal that has been found and appears active.
             local portalAPI = Q and Q.ThirdSeaPortals
-            if portalAPI and not _G.__MHThirdSeaPortalBypass then
+            if portalAPI and not _G.__MHThirdSeaPortalBypass and not (_G.MHRaidFixed and _G.MHRaidFixed.bypassPortal) then
                 local okPlan, plan = pcall(function()
                     return portalAPI.makePlan(hrp.Position, goalCF.Position)
                 end)
@@ -15669,6 +15669,7 @@ local function setStatus(msg)
 end
 
 -- ---------- Noclip / giữ vị trí ----------
+local raidNoclipCache = {char = nil, at = 0, parts = {}}
 function setRaidNoclip(state)
     RAID_FIXED.noclipEnabled = state == true
     if state then
@@ -15685,8 +15686,14 @@ function setRaidNoclip(state)
                 bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
                 bv.Parent = root0
             end
-            for _, part in ipairs(character:GetDescendants()) do
-                if part:IsA("BasePart") then part.CanCollide = false end
+            if raidNoclipCache.char ~= character or tick() - raidNoclipCache.at > 0.75 then
+                raidNoclipCache.char, raidNoclipCache.at, raidNoclipCache.parts = character, tick(), {}
+                for _, part in ipairs(character:GetDescendants()) do
+                    if part:IsA("BasePart") then raidNoclipCache.parts[#raidNoclipCache.parts + 1] = part end
+                end
+            end
+            for _, part in ipairs(raidNoclipCache.parts) do
+                if part.Parent and part.CanCollide then part.CanCollide = false end
             end
         end)
     else
@@ -15769,17 +15776,31 @@ local function getRaidTimer()
     return main and main:FindFirstChild("Timer")
 end
 
+-- Cache: việc dò FindFirstChild(..., true) đệ quy rất tốn kém nếu gọi liên tục mỗi frame.
+-- Chỉ tìm lại khi instance cũ đã bị huỷ (Parent = nil); không tìm thấy thì thử lại sau 0.5s.
+local raidLocCache = {inst = nil, missAt = 0}
 local function getRaidLocations()
+    local cached = raidLocCache.inst
+    if cached and cached.Parent then return cached end
+    if tick() - raidLocCache.missAt < 0.5 then return nil end
     local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
-    if not worldOrigin then return nil end
-    return worldOrigin:FindFirstChild("Locations") or worldOrigin:FindFirstChild("Locations", true)
+    local loc = worldOrigin and (worldOrigin:FindFirstChild("Locations") or worldOrigin:FindFirstChild("Locations", true))
+    raidLocCache.inst = loc
+    if not loc then raidLocCache.missAt = tick() end
+    return loc
 end
 
+local raidIslandCache = {}   -- [index] = {inst = Instance|nil, missAt = number}
 local function getRaidIsland(index)
     local locations = getRaidLocations()
     if not locations then return nil end
+    local c = raidIslandCache[index]
+    if c and c.inst and c.inst.Parent and c.inst:IsDescendantOf(locations) then return c.inst end
+    if c and not c.inst and tick() - c.missAt < 0.5 then return nil end
     local name = "Island " .. tostring(index)
-    return locations:FindFirstChild(name) or locations:FindFirstChild(name, true)
+    local found = locations:FindFirstChild(name) or locations:FindFirstChild(name, true)
+    raidIslandCache[index] = {inst = found, missAt = tick()}
+    return found
 end
 
 local function getPivotPosition(obj)
@@ -15845,7 +15866,10 @@ local function getIslandFloorY(index)
     if not pos then return nil, nil end
     local c = islandFloorCache[index]
     if c and c.pos == pos and tick() - c.at < 15 then return c.floor, c.top end
-    local top = pos.Y
+    -- Chỉ tin mặt sàn khi raycast THỰC SỰ chạm đất. Không lấy Pivot của đảo làm sàn:
+    -- Pivot có thể cao/thấp hơn mặt đất nhiều studs, khiến quái bị coi là "chìm" và
+    -- bộ chống rơi kéo nhân vật lên liên tục (đảo 1-3 không đánh được quái).
+    local top
     pcall(function()
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
@@ -15859,7 +15883,7 @@ local function getIslandFloorY(index)
         local res = workspace:Raycast(pos + Vector3.new(0, 250, 0), Vector3.new(0, -1500, 0), params)
         if res then top = res.Position.Y end
     end)
-    local floor = math.min(pos.Y, top)
+    local floor = top
     islandFloorCache[index] = {pos = pos, at = tick(), floor = floor, top = top}
     return floor, top
 end
@@ -16092,7 +16116,10 @@ local function raidFlyTo(targetCFrame, speed, keepGoing)
     local duration = math.max(0.12, distance / spd)
     local tween = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = targetCFrame})
     RAID_FIXED.flightTween = tween
+    -- Đang ở trong map Raid: bay thẳng, không định tuyến qua cổng Sea 3 (quyết định tuyến diễn ra ngay trong Play).
+    RAID_FIXED.bypassPortal = isInRaidMap() == true
     tween:Play()
+    RAID_FIXED.bypassPortal = false
     local deadline = tick() + duration + (tween.__MHPortalRouted and 45 or 3)
 
     while myToken == RAID_FIXED.flightToken and tick() < deadline do
@@ -16500,25 +16527,31 @@ local function getRaidEnemy(islandIdx)
     local nearLobby = lobbyCF ~= nil and (lobbyCF.Position - hrp.Position).Magnitude < 900
     local timer = getRaidTimer()
     local timerOn = timer ~= nil and timer.Visible == true
-    local best, bestDist = nil, math.huge
-    local bestAny, bestAnyDist = nil, math.huge
+    local best, bestDist = nil, math.huge          -- quái trong vùng đảo
+    local bestAny, bestAnyDist = nil, math.huge    -- quái gần nhất bất kể đảo
+    local sunkAny, sunkDist = nil, math.huge       -- quái bị coi là "chìm" (dùng làm đường lui)
 
     for _, enemy in ipairs(enemiesFolder:GetChildren()) do
         local eh = enemy:FindFirstChild("HumanoidRootPart")
         local hum = enemy:FindFirstChildOfClass("Humanoid")
-        if eh and hum and hum.Health > 0 and not raidMobSunk(eh.Position) then
+        if eh and hum and hum.Health > 0 then
             local d = (eh.Position - hrp.Position).Magnitude
-            if d < bestAnyDist then bestAnyDist, bestAny = d, enemy end
-            local inArea = false
-            if #anchors == 0 then
-                inArea = (timerOn or not nearLobby) and d <= 1200
+            if raidMobSunk(eh.Position) then
+                -- Không loại hẳn: bản cũ loại mọi quái "chìm" nên có thể không còn quái nào để đánh.
+                if d < sunkDist then sunkDist, sunkAny = d, enemy end
             else
-                for _, pos in ipairs(anchors) do
-                    if (eh.Position - pos).Magnitude <= radius then inArea = true break end
+                if d < bestAnyDist then bestAnyDist, bestAny = d, enemy end
+                local inArea = false
+                if #anchors == 0 then
+                    inArea = (timerOn or not nearLobby) and d <= 1200
+                else
+                    for _, pos in ipairs(anchors) do
+                        if (eh.Position - pos).Magnitude <= radius then inArea = true break end
+                    end
+                    if not inArea and d <= 250 then inArea = true end
                 end
-                if not inArea and d <= 250 then inArea = true end
+                if inArea and d < bestDist then bestDist, best = d, enemy end
             end
-            if inArea and d < bestDist then bestDist, best = d, enemy end
         end
     end
 
@@ -16527,6 +16560,7 @@ local function getRaidEnemy(islandIdx)
         if nearLobby and bestAnyDist > 80 then return nil end
         return bestAny
     end
+    if sunkAny and sunkDist <= 300 and not nearLobby then return sunkAny end
     return nil
 end
 
@@ -16668,8 +16702,14 @@ end
 -- ---------- FARM RAID ----------
 local function farmRaidIslands()
     if not (World2 or World3) or not raidFarmEnabled() then return false end
-    if not playerInsideRaid() then return false end -- chưa bị đưa vào map thì không bay
-    if not detectRaidEntry() and getRaidEnemy(nil) == nil then return false end
+    if not playerInsideRaid() then
+        setStatus("Auto Raid: đang ở phòng chờ / chưa vào map Raid nên chưa bay farm")
+        return false
+    end
+    if not detectRaidEntry() and getRaidEnemy(nil) == nil then
+        setStatus("Auto Raid: đã vào map nhưng chưa thấy đảo hay quái Raid")
+        return false
+    end
     unequipRaidTools()
 
     local mySession = RAID_FIXED.session
@@ -16980,7 +17020,7 @@ end
 
 _G.MHSpawn(function()
     while task.wait(0.4) do
-        pcall(function()
+        local okCoord, errCoord = pcall(function()
             local buyOn, startOn, farmOn = raidBuyEnabled(), raidStartEnabled(), raidFarmEnabled()
             local enabled = buyOn or startOn or farmOn
 
@@ -17139,6 +17179,11 @@ _G.MHSpawn(function()
                 setRaidCoordinatorState("IDLE", "Đang chờ bật Auto Buy Chip hoặc Auto Start Raid")
             end
         end)
+        if not okCoord then
+            RAID_FIXED.lastError = tostring(errCoord)
+            setRaidCoordinatorState("ERROR", "Lỗi điều phối Raid: " .. tostring(errCoord))
+            raidLog("coordinator error:", errCoord)
+        end
     end
 end)
 
