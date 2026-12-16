@@ -413,9 +413,10 @@ _G.PirateRaidDebug     = true
 _G.MinhHubThirdSeaPortalStatus = "Chưa quét portal Sea 3" -- cập nhật trạng thái mở/khóa khi các chức năng cần di chuyển
 
 
-local farmDistanceHeight    = 20
+local farmDistanceHeight    = 20 -- khoảng cách đứng farm, dùng chung cho các chế độ farm
+local selectedFarmType     = (_G.MHFarmType == "Behind" or _G.MHFarmType == "Below") and _G.MHFarmType or "Above"
+_G.MHFarmType = selectedFarmType
 local flySpeed              = 190 -- tốc độ bay mặc định 190 studs/giây
-_G.MHFarmType = (_G.MHFarmType == "Behind" or _G.MHFarmType == "Below") and _G.MHFarmType or "Above"
 local selectedWeapon        = "Melee"
 local weaponTypes           = {"Melee", "Sword", "Blox Fruit", "Gun"}
 local selectedFarmTarget    = "Auto Level"
@@ -3774,7 +3775,7 @@ do
         {"🍎 Regular Shop", "🍎 Shop Thường"},
         {"🏝 Mirage Island", "🏝 Đảo Bí Ẩn"},
         {"🏝️ Stock: Mirage Island", "🏝️ Stock: Đảo Bí Ẩn (Mirage)"},
-        {"Farm Height (Flight Altitude)", "Độ cao Farm (Bay cao)"},
+        {"Farm Distance (Studs)", "Khoảng cách Farm (Studs)"},
         {"Distance Farm Nearby Mobs", "Khoảng cách Farm quái gần"},
         {"Select Team", "Chọn phe / Select Team"},
         {"Select multiple stats (click to toggle)", "Chọn nhiều chỉ số (bấm để chọn/bỏ chọn)"},
@@ -4325,6 +4326,7 @@ function Q.cakeBossDone(reason)
     Q.cakeReturnAfterDeath = false
     Q._cakeBossCache = nil
     Q.cakeLastBossPos = nil
+    Q.cakeLastBossCFrame = nil
     Q.cakeSummonBlockUntil = tick() + 20
     Q.cakeIgnoreOpenUntil = tick() + 60   -- 60s tới: bỏ qua phản hồi 'cổng đang mở' cũ của server, chỉ tin boss sống thật
     targetEnemy = nil
@@ -5271,6 +5273,7 @@ end
 Q.SmartController = Q.SmartController or {}
 Q.SmartController.priorities = {
     melee = 100,
+    raid = 85,
     fruit = 80,
     pirate = 75,
     racev2 = 66,
@@ -5282,6 +5285,7 @@ Q.SmartController.priorities = {
 }
 Q.SmartController.labels = {
     melee = "Mua Fighting Style",
+    raid = "Raid / Law Raid",
     fruit = "Nhặt hoặc xử lý trái",
     pirate = "Pirate Raid",
     racev2 = "Nâng Race V2",
@@ -5299,6 +5303,8 @@ function Q.SmartController.resolveSmartTask()
     local name = nil
     if _G.BuyMeleeActive == true or (Q.MeleeShop and Q.MeleeShop.running == true) then
         name = "melee"
+    elseif type(_G.MHRaidBusy) == "function" and _G.MHRaidBusy() then
+        name = "raid"
     elseif _G.FruitPickupBusy == true then
         name = "fruit"
     elseif _G.PirateRaidBusy == true then
@@ -5816,120 +5822,113 @@ for index, wName in ipairs(weaponTypes) do
     end)
 end
 
+-- SELECT TYPE FARM: Above / Behind / Below (dùng chung cho mọi chế độ farm)
+local farmTypeDropdownCard = Instance.new("Frame")
+farmTypeDropdownCard.Name = "SelectTypeFarmCard"
+farmTypeDropdownCard.Size = UDim2.new(1, 0, 0, 44)
+farmTypeDropdownCard.BackgroundColor3 = BANANA_CARD
+farmTypeDropdownCard.LayoutOrder = 2
+farmTypeDropdownCard.ClipsDescendants = true
+farmTypeDropdownCard.Parent = settingsPage
+addCorner(farmTypeDropdownCard, 8)
+addStroke(farmTypeDropdownCard, BANANA_CARD_BORDER, 1.2)
 
--- SELECT TYPE FARM: vị trí đứng tương đối với mục tiêu (Above / Behind / Below).
-do
-    local farmTypeOptions = {"Above", "Behind", "Below"}
-    local selectedType = _G.MHFarmType
-    local farmTypeCard = Instance.new("Frame")
-    farmTypeCard.Name = "SelectTypeFarmCard"
-    farmTypeCard.Size = UDim2.new(1, 0, 0, 44)
-    farmTypeCard.BackgroundColor3 = BANANA_CARD
-    farmTypeCard.LayoutOrder = 2
-    farmTypeCard.ClipsDescendants = true
-    farmTypeCard.Parent = settingsPage
-    addCorner(farmTypeCard, 8)
-    addStroke(farmTypeCard, BANANA_CARD_BORDER, 1.2)
+local farmTypeDropdownBtn = Instance.new("TextButton")
+farmTypeDropdownBtn.Size = UDim2.new(1, 0, 0, 44)
+farmTypeDropdownBtn.BackgroundTransparency = 1
+farmTypeDropdownBtn.Text = ""
+farmTypeDropdownBtn.Parent = farmTypeDropdownCard
 
-    local farmTypeHeader = Instance.new("TextButton")
-    farmTypeHeader.Name = "SelectTypeFarmHeader"
-    farmTypeHeader.Size = UDim2.new(1, 0, 0, 44)
-    farmTypeHeader.BackgroundTransparency = 1
-    farmTypeHeader.Text = ""
-    farmTypeHeader.Parent = farmTypeCard
+local farmTypeTitle = Instance.new("TextLabel")
+farmTypeTitle.Size = UDim2.new(0.62, 0, 1, 0)
+farmTypeTitle.Position = UDim2.new(0, 12, 0, 0)
+farmTypeTitle.BackgroundTransparency = 1
+farmTypeTitle.Text = "Select Type Farm"
+farmTypeTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+farmTypeTitle.TextSize = 12
+farmTypeTitle.Font = Enum.Font.GothamBold
+farmTypeTitle.TextXAlignment = Enum.TextXAlignment.Left
+farmTypeTitle.Parent = farmTypeDropdownBtn
 
-    local farmTypeTitle = Instance.new("TextLabel")
-    farmTypeTitle.Size = UDim2.new(1, -125, 1, 0)
-    farmTypeTitle.Position = UDim2.new(0, 12, 0, 0)
-    farmTypeTitle.BackgroundTransparency = 1
-    farmTypeTitle.Text = "Select Type Farm"
-    farmTypeTitle.TextColor3 = Color3.fromRGB(245, 245, 245)
-    farmTypeTitle.TextSize = 11
-    farmTypeTitle.Font = Enum.Font.GothamMedium
-    farmTypeTitle.TextXAlignment = Enum.TextXAlignment.Left
-    farmTypeTitle.Parent = farmTypeHeader
+local farmTypeValue = Instance.new("TextLabel")
+farmTypeValue.Size = UDim2.new(0, 100, 1, 0)
+farmTypeValue.Position = UDim2.new(1, -132, 0, 0)
+farmTypeValue.BackgroundTransparency = 1
+farmTypeValue.Text = selectedFarmType
+farmTypeValue.TextColor3 = BANANA_YELLOW
+farmTypeValue.TextSize = 12
+farmTypeValue.Font = Enum.Font.GothamBold
+farmTypeValue.TextXAlignment = Enum.TextXAlignment.Right
+farmTypeValue.Parent = farmTypeDropdownBtn
 
-    local farmTypeSelected = Instance.new("TextLabel")
-    farmTypeSelected.Size = UDim2.new(0, 76, 1, 0)
-    farmTypeSelected.Position = UDim2.new(1, -112, 0, 0)
-    farmTypeSelected.BackgroundTransparency = 1
-    farmTypeSelected.Text = selectedType
-    farmTypeSelected.TextColor3 = BANANA_YELLOW
-    farmTypeSelected.TextSize = 11
-    farmTypeSelected.Font = Enum.Font.GothamBold
-    farmTypeSelected.TextXAlignment = Enum.TextXAlignment.Right
-    farmTypeSelected.Parent = farmTypeHeader
+local farmTypeArrow = Instance.new("TextLabel")
+farmTypeArrow.Size = UDim2.new(0, 24, 1, 0)
+farmTypeArrow.Position = UDim2.new(1, -30, 0, 0)
+farmTypeArrow.BackgroundTransparency = 1
+farmTypeArrow.Text = "▼"
+farmTypeArrow.TextColor3 = BANANA_YELLOW
+farmTypeArrow.TextSize = 11
+farmTypeArrow.Font = Enum.Font.GothamBold
+farmTypeArrow.Parent = farmTypeDropdownBtn
 
-    local farmTypeArrow = Instance.new("TextLabel")
-    farmTypeArrow.Size = UDim2.new(0, 24, 1, 0)
-    farmTypeArrow.Position = UDim2.new(1, -30, 0, 0)
-    farmTypeArrow.BackgroundTransparency = 1
-    farmTypeArrow.Text = "▼"
-    farmTypeArrow.TextColor3 = BANANA_YELLOW
-    farmTypeArrow.TextSize = 10
-    farmTypeArrow.Font = Enum.Font.GothamBold
-    farmTypeArrow.Parent = farmTypeHeader
+local farmTypeOptionsList = Instance.new("Frame")
+farmTypeOptionsList.Size = UDim2.new(1, -20, 0, 102)
+farmTypeOptionsList.Position = UDim2.new(0, 10, 0, 44)
+farmTypeOptionsList.BackgroundTransparency = 1
+farmTypeOptionsList.Parent = farmTypeDropdownCard
 
-    local farmTypeList = Instance.new("Frame")
-    farmTypeList.Name = "TypeFarmOptions"
-    farmTypeList.Size = UDim2.new(1, -20, 0, 84)
-    farmTypeList.Position = UDim2.new(0, 10, 0, 44)
-    farmTypeList.BackgroundTransparency = 1
-    farmTypeList.Parent = farmTypeCard
+local farmTypeListLayout = Instance.new("UIListLayout")
+farmTypeListLayout.Parent = farmTypeOptionsList
+farmTypeListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+farmTypeListLayout.Padding = UDim.new(0, 6)
 
-    local farmTypeLayout = Instance.new("UIListLayout")
-    farmTypeLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    farmTypeLayout.Padding = UDim.new(0, 6)
-    farmTypeLayout.Parent = farmTypeList
+local isFarmTypeDropdownOpen = false
+local farmTypeOptionButtons = {}
+local FARM_TYPE_OPTIONS = {"Above", "Behind", "Below"}
 
-    local farmTypeButtons = {}
-    local isFarmTypeOpen = false
-
-    local function refreshFarmTypeButtons()
-        farmTypeSelected.Text = selectedType
-        for name, button in pairs(farmTypeButtons) do
-            local active = name == selectedType
-            button.BackgroundColor3 = active and Color3.fromRGB(67, 55, 25) or Color3.fromRGB(18, 18, 22)
-            button.TextColor3 = active and BANANA_YELLOW or Color3.fromRGB(155, 155, 165)
+local function refreshFarmTypeOptions()
+    for name, button in pairs(farmTypeOptionButtons) do
+        if name == selectedFarmType then
+            button.BackgroundColor3 = BANANA_YELLOW
+            button.TextColor3 = BANANA_TEXT_ON
+        else
+            button.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+            button.TextColor3 = Color3.fromRGB(150, 150, 160)
         end
     end
-
-    farmTypeHeader.MouseButton1Click:Connect(function()
-        isFarmTypeOpen = not isFarmTypeOpen
-        farmTypeArrow.Text = isFarmTypeOpen and "▲" or "▼"
-        farmTypeCard.Size = isFarmTypeOpen and UDim2.new(1, 0, 0, 138) or UDim2.new(1, 0, 0, 44)
-    end)
-
-    for index, typeName in ipairs(farmTypeOptions) do
-        local option = Instance.new("TextButton")
-        option.Name = "FarmType_" .. typeName
-        option.Size = UDim2.new(1, 0, 0, 24)
-        option.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-        option.BorderSizePixel = 0
-        option.AutoButtonColor = false
-        option.Text = "   " .. typeName
-        option.TextXAlignment = Enum.TextXAlignment.Left
-        option.TextSize = 11
-        option.Font = Enum.Font.GothamMedium
-        option.LayoutOrder = index
-        option.Parent = farmTypeList
-        addCorner(option, 6)
-        farmTypeButtons[typeName] = option
-
-        option.MouseButton1Click:Connect(function()
-            selectedType = typeName
-            _G.MHFarmType = typeName
-            isFarmTypeOpen = false
-            farmTypeArrow.Text = "▼"
-            farmTypeCard.Size = UDim2.new(1, 0, 0, 44)
-            refreshFarmTypeButtons()
-        end)
-    end
-
-    refreshFarmTypeButtons()
 end
 
--- HEIGHT SLIDER
+farmTypeDropdownBtn.MouseButton1Click:Connect(function()
+    isFarmTypeDropdownOpen = not isFarmTypeDropdownOpen
+    farmTypeArrow.Text = isFarmTypeDropdownOpen and "▲" or "▼"
+    farmTypeDropdownCard.Size = isFarmTypeDropdownOpen and UDim2.new(1, 0, 0, 150) or UDim2.new(1, 0, 0, 44)
+end)
+
+for index, typeName in ipairs(FARM_TYPE_OPTIONS) do
+    local option = Instance.new("TextButton")
+    option.Size = UDim2.new(1, 0, 0, 30)
+    option.Text = "   " .. typeName
+    option.TextXAlignment = Enum.TextXAlignment.Left
+    option.Font = Enum.Font.GothamBold
+    option.TextSize = 12
+    option.LayoutOrder = index
+    option.Parent = farmTypeOptionsList
+    addCorner(option, 6)
+    farmTypeOptionButtons[typeName] = option
+
+    option.MouseButton1Click:Connect(function()
+        selectedFarmType = typeName
+        _G.MHFarmType = typeName
+        farmTypeValue.Text = typeName
+        isFarmTypeDropdownOpen = false
+        farmTypeArrow.Text = "▼"
+        farmTypeDropdownCard.Size = UDim2.new(1, 0, 0, 44)
+        refreshFarmTypeOptions()
+    end)
+end
+refreshFarmTypeOptions()
+
+-- FARM DISTANCE SLIDER (áp dụng chung cho các chế độ farm)
 local heightSliderCard = Instance.new("Frame")
 heightSliderCard.Size = UDim2.new(1, 0, 0, 56)
 heightSliderCard.BackgroundColor3 = BANANA_CARD
@@ -5942,7 +5941,7 @@ local sliderTitle = Instance.new("TextLabel")
 sliderTitle.Size = UDim2.new(0.65, 0, 0, 28)
 sliderTitle.Position = UDim2.new(0, 12, 0, 4)
 sliderTitle.BackgroundTransparency = 1
-sliderTitle.Text = "Farm Height (Flight Altitude)"
+sliderTitle.Text = "Farm Distance (Studs)"
 sliderTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
 sliderTitle.TextSize = 12
 sliderTitle.Font = Enum.Font.GothamBold
@@ -6132,7 +6131,7 @@ end
     teamCard.Size = UDim2.new(1, 0, 0, 106)
     teamCard.BackgroundColor3 = BANANA_CARD
     teamCard.BackgroundTransparency = 0.2
-    teamCard.LayoutOrder = 5
+    teamCard.LayoutOrder = 4
     teamCard.Parent = settingsPage
     addCorner(teamCard, 8)
     addStroke(teamCard, BANANA_CARD_BORDER, 1.2)
@@ -6201,7 +6200,7 @@ end
     refreshTeamStatus()
 
     createToggleFeature(settingsPage, "AutoSelectTeamToggle", "Auto Select Team",
-        "Automatically select the team marked above (Pirates or Marines)", 4, teamState.enabled, function(state)
+        "Automatically select the team marked above (Pirates or Marines)", 3, teamState.enabled, function(state)
             teamState.enabled = state
             _G.MinhHubAutoSelectTeam = state
             teamState.lastAttempt = 0
@@ -9464,6 +9463,8 @@ local lastAttackTime = 0
 
 -- FIX: số mob đánh cùng lúc lấy từ cài đặt "Fast Attack Targets" (mặc định 2) thay vì hằng số cố định.
 local function getAttackLimit()
+    local rf = _G.MHRaidFixed
+    if rf and rf.killAuraActive then return rf.killAuraMaxTargets end
     return math.clamp(math.floor(tonumber(maxAttackTargets) or 2), 1, 6)
 end
 
@@ -9509,7 +9510,8 @@ local function getAliveAttackTargets(maxTargets)
     local enemiesFolder = workspace:FindFirstChild("Enemies")
     local candidates = {}
     local seenModels = {}
-    local maxAttackDistance = attackRadius
+    local rfKA = _G.MHRaidFixed
+    local maxAttackDistance = (rfKA and rfKA.killAuraActive) and rfKA.killAuraRadius or attackRadius
 
     -- Cake Prince có thể nằm sâu bên trong Folder/Model trong Enemies.
     -- Bản cũ chỉ quét GetChildren(), nên script có thể bay tới boss nhưng Fast Attack
@@ -9577,6 +9579,8 @@ function FA.isFarming()
         or _G.EliteHunter
         or _G.TyrantFarm
         or _G.TyrantSummon
+        or _G.AutoLawRaid
+        or (_G.MHRaidFixed and _G.MHRaidFixed.running == true)
         or false
 end
 
@@ -10071,54 +10075,23 @@ local function performFastAttackV3()
     end
 end
 
--- Độ cao bay khi farm (theo thanh "Độ cao Farm")
+-- Khoảng cách đứng khi farm (theo thanh "Farm Distance")
 function FA.hoverH()
-    local h = (farmDistanceHeight and farmDistanceHeight > 0) and farmDistanceHeight or 35
-    -- Trái Ác Quỷ dùng cùng độ cao với Melee / Sword (theo thanh "Độ cao Farm").
-    -- Muốn hạ thấp riêng khi cầm fruits: đặt _G.FruitHoverHeight = số (mặc định: không dùng).
-    local fh = tonumber(_G.FruitHoverHeight) or 25   -- [FIX] trái ác quỷ có tầm ngắn: tối đa 25 studs trên đầu quái (không bay quá cao)
+    -- Một khoảng cách duy nhất cho Above / Behind / Below và mọi chế độ farm.
+    local h = math.clamp(tonumber(farmDistanceHeight) or 20, 0, 100)
+    -- Chỉ áp giới hạn riêng cho Blox Fruit khi người dùng chủ động cấu hình _G.FruitHoverHeight.
+    local fh = tonumber(_G.FruitHoverHeight)
     if fh then
         local ch = LocalPlayer.Character
         local tl = ch and ch:FindFirstChildOfClass("Tool")
         if tl and isMatchingWeaponType(tl, "Blox Fruit") then
-            h = math.min(h, fh)
+            h = math.min(h, math.max(0, fh))
         end
     end
     return h
 end
 
--- Lấy vị trí đứng theo Select Type Farm.
--- Behind dùng hướng nhìn của mục tiêu; với waypoint Vector3 chưa có hướng, fallback về Above.
-function FA.getFarmPosition(target, height)
-    local targetRoot = target
-    if typeof(targetRoot) == "Instance" and targetRoot:IsA("Model") then
-        targetRoot = targetRoot:FindFirstChild("HumanoidRootPart")
-    end
-
-    local position
-    local lookVector
-    if typeof(targetRoot) == "Instance" and targetRoot:IsA("BasePart") then
-        position = targetRoot.Position
-        lookVector = targetRoot.CFrame.LookVector
-    elseif typeof(targetRoot) == "Vector3" then
-        position = targetRoot
-    else
-        return nil
-    end
-
-    local h = tonumber(height)
-    if h == nil then h = FA.hoverH() end
-
-    local farmType = _G.MHFarmType or "Above"
-    if farmType == "Behind" and lookVector then
-        return position - lookVector * 6 + Vector3.new(0, 3, 0)
-    elseif farmType == "Below" then
-        return position - Vector3.new(0, h, 0)
-    end
-    return position + Vector3.new(0, h, 0)
-end
-
--- Đứng trên đầu quái MƯỢT, không rung màn hình:
+-- Giữ vị trí farm MƯỢT, không rung màn hình:
 --  * giữ nguyên hướng nhân vật (chỉ xoay quanh trục Y), không copy hướng quay của quái
 --  * vùng chết ~1.5 studs: lệch nhỏ thì không chỉnh (trước đây chỉnh 20 lần/giây làm camera rung)
 --  * lệch vừa thì kéo dần (lerp), lệch lớn mới nhảy thẳng tới
@@ -10137,8 +10110,8 @@ end
 --   (1) phát hiện quái/boss gần đó đang tung chiêu (animation hành động không lặp), hoặc
 --   (2) vừa bị mất máu đột ngột, hoặc
 --   (3) máu thấp (< 30%) -> bay cao hơn tới khi hồi lại > 55%.
--- Cách làm: bọc FA.hoverH() cộng thêm độ cao; mọi chế độ farm đang dùng FA.hoverH() (Auto Farm, Boss, Elite, Tyrant, Pirate Raid...)
--- đều tự hưởng. Chỉnh được bằng _G.DodgeExtraHeight (mặc định 45) và _G.DodgeSeconds (mặc định 1.2).
+-- FA.farmPosition() cộng độ cao né chiêu vào mọi kiểu farm (Above / Behind / Below).
+-- Chỉnh được bằng _G.DodgeExtraHeight (mặc định 45) và _G.DodgeSeconds (mặc định 1.2).
 ;(function()
     local DG = { until_ = 0, low = false, lastHp = nil, status = "off" }
     _G.MHDodge = DG
@@ -10149,17 +10122,50 @@ end
         [Enum.AnimationPriority.Action4] = true,
     }
 
-    local origH = FA.hoverH
-    FA.hoverH = function()
-        local h = origH()
+    -- Tính vị trí đứng theo lựa chọn chung. Auto Dodge luôn cộng thêm độ cao Y,
+    -- không làm tăng khoảng cách Behind/Below theo phương ngang.
+    function FA.farmPosition(target, distanceOverride)
+        local basePos, targetCF
+        local targetType = typeof(target)
+        if targetType == "Instance" and target:IsA("BasePart") then
+            basePos, targetCF = target.Position, target.CFrame
+        elseif targetType == "CFrame" then
+            basePos, targetCF = target.Position, target
+        elseif targetType == "Vector3" then
+            basePos = target
+            local character = LocalPlayer.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            targetCF = root and root.CFrame or CFrame.new(basePos)
+        else
+            return nil
+        end
+
+        local distance = math.clamp(tonumber(distanceOverride) or FA.hoverH(), 0, 100)
+        local offset
+        if selectedFarmType == "Behind" then
+            local look = targetCF.LookVector
+            local flatLook = Vector3.new(look.X, 0, look.Z)
+            if flatLook.Magnitude < 0.001 then
+                local character = LocalPlayer.Character
+                local root = character and character:FindFirstChild("HumanoidRootPart")
+                local fallback = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+                flatLook = Vector3.new(fallback.X, 0, fallback.Z)
+            end
+            offset = (flatLook.Magnitude > 0.001) and (-flatLook.Unit * distance) or Vector3.zero
+        elseif selectedFarmType == "Below" then
+            offset = Vector3.new(0, -distance, 0)
+        else -- Above
+            offset = Vector3.new(0, distance, 0)
+        end
+
         if _G.AutoDodge then
             if DG.low then
-                h = h + (tonumber(_G.DodgeExtraHeight) or 45) + 40
+                offset = offset + Vector3.new(0, (tonumber(_G.DodgeExtraHeight) or 45) + 40, 0)
             elseif tick() < DG.until_ then
-                h = h + (tonumber(_G.DodgeExtraHeight) or 45)
+                offset = offset + Vector3.new(0, tonumber(_G.DodgeExtraHeight) or 45, 0)
             end
         end
-        return h
+        return basePos + offset
     end
 
     local function trigger(sec, why)
@@ -10479,8 +10485,7 @@ RunService.Heartbeat:Connect(function()
     if boss and boss.Parent then
         local bh = boss:FindFirstChild("HumanoidRootPart")
         if bh then
-            local h = FA.hoverH()
-            local pos = FA.getFarmPosition(bh, h)
+            local pos = FA.farmPosition(bh)
             if (hrp.Position - pos).Magnitude <= 100 then
                 hrp.CFrame = CFrame.new(pos)
                 hrp.AssemblyLinearVelocity = Vector3.zero
@@ -10535,8 +10540,7 @@ _G.MHSpawn(function()
                         pcall(equipSelectedWeapon)
                         targetEnemy = boss
 
-                        local h = FA.hoverH()
-                        local targetPos = FA.getFarmPosition(bh, h)
+                        local targetPos = FA.farmPosition(bh)
                         local dist = (hrp.Position - targetPos).Magnitude
                         EH.targetDistance = dist
 
@@ -10559,7 +10563,7 @@ _G.MHSpawn(function()
                                         local root = boss:FindFirstChild("HumanoidRootPart")
                                         local liveHum = boss:FindFirstChildOfClass("Humanoid")
                                         if not root or not liveHum or liveHum.Health <= 0 then return nil end
-                                        return FA.getFarmPosition(root, h)
+                                        return FA.farmPosition(root)
                                     end,
                                     math.max(tonumber(flySpeed) or 190, 220),
                                     function()
@@ -10579,7 +10583,7 @@ _G.MHSpawn(function()
                                     currentFlyTween = TweenService:Create(
                                         hrp,
                                         TweenInfo.new(math.max(0.15, dist / math.max(tonumber(flySpeed) or 190, 1)), Enum.EasingStyle.Linear),
-                                        {CFrame = CFrame.new(FA.getFarmPosition(fresh, h))}
+                                        {CFrame = CFrame.new(FA.farmPosition(fresh))}
                                     )
                                     currentFlyTween:Play()
                                 end
@@ -10759,8 +10763,7 @@ RunService.Heartbeat:Connect(function(dt)
     if m and m.Parent then
         local mh = m:FindFirstChild("HumanoidRootPart")
         if mh then
-            local h = FA.hoverH()
-            goal = FA.getFarmPosition(mh, h)
+            goal = FA.farmPosition(mh)
         end
     end
     goal = goal or TY.goal or TY.hold
@@ -11032,7 +11035,7 @@ end)
         local m = SEA.hover
         if m and m.Parent then
             local mh = m:FindFirstChild("HumanoidRootPart")
-            if mh then goal = FA.getFarmPosition(mh, FA.hoverH()) end
+            if mh then goal = FA.farmPosition(mh) end
         end
         goal = goal or SEA.goal
         if not goal then return end
@@ -11331,8 +11334,7 @@ end)
                     targetEnemy = best.model  -- Fast Attack dùng mục tiêu này làm mục tiêu chính
 
                     pcall(equipSelectedWeapon)
-                    local height = FA.hoverH()
-                    local function above() return FA.getFarmPosition(best.hrp, height) end
+                    local function above() return FA.farmPosition(best.hrp) end
                     setStatus(string.format("⚔️ Fighting pirates: %d con còn lại (%s)", #list, best.model.Name))
 
                     if (hrp.Position - above()).Magnitude > 120 then
@@ -11457,18 +11459,12 @@ _G.MHSpawn(function()
                 local character = LocalPlayer.Character
                 if character and character:FindFirstChild("HumanoidRootPart") then
                     local hrp = character.HumanoidRootPart
-                    local heightOffset = FA.hoverH()
                     local enemy = MatFarm.getEnemy()
 
                     if enemy and enemy:FindFirstChild("HumanoidRootPart") then
                         local enemyHrp = enemy.HumanoidRootPart
-                        if _G.MHBringMobsAt then
-                            pcall(_G.MHBringMobsAt, enemyHrp.Position, function(otherMob)
-                                return otherMob ~= enemy
-                            end)
-                        end
 
-                        local targetPos = FA.getFarmPosition(enemyHrp, heightOffset)
+                        local targetPos = FA.farmPosition(enemyHrp)
                         local _, yaw, _ = enemyHrp.CFrame:ToOrientation()
                         local targetCFrame = CFrame.new(targetPos) * CFrame.fromOrientation(0, yaw, 0)
                         local distance = (hrp.Position - targetPos).Magnitude
@@ -11501,7 +11497,7 @@ _G.MHSpawn(function()
 
                             if MatFarm.enterIfNeeded(hrp, currentTargetPoint) then return end
 
-                            local standPos = FA.getFarmPosition(currentTargetPoint, heightOffset)
+                            local standPos = FA.farmPosition(currentTargetPoint)
                             local distToMat = (hrp.Position - standPos).Magnitude
 
                             if distToMat > 15 then
@@ -11864,7 +11860,7 @@ _G.MHSpawn(function()
                             Q.cakeNeedSummon = false
                             do
                                 local lbRoot = liveCakeBoss:FindFirstChild("HumanoidRootPart")
-                                if lbRoot then Q.cakeLastBossPos = lbRoot.Position end
+                                if lbRoot then Q.cakeLastBossPos = lbRoot.Position; Q.cakeLastBossCFrame = lbRoot.CFrame end
                             end
 
                             -- Sau khi cổng được kích hoạt đủ 2 giây, chọn boss làm mục tiêu chính.
@@ -11900,6 +11896,7 @@ _G.MHSpawn(function()
                             Q.cakeBossSeenInBossArea = false
                             Q._cakeBossCache = nil
                             Q.cakeLastBossPos = nil
+                            Q.cakeLastBossCFrame = nil
                             -- Boss thật sự đã chết: chặn gửi lệnh mở cổng ngay lập tức (đợi đủ điều kiện mới).
                             Q.cakeSummonBlockUntil = tick() + 20
                         elseif not isCakePrinceReady and cakePortalEntryAt > 0 and not Q.cakePortalTransitioned then
@@ -11923,18 +11920,12 @@ _G.MHSpawn(function()
                         enemy = nil
                     end
 
-                    local heightOffset = FA.hoverH()
                     if enemy and enemy:FindFirstChild("HumanoidRootPart") and Q.enterIfNeeded(hrp, enemy.HumanoidRootPart.Position, "main-farm", enemy.Name) then return end
                     
                     if enemy and enemy:FindFirstChild("HumanoidRootPart") then
                         local enemyHrp = enemy.HumanoidRootPart
-                        if _G.MHBringMobsAt then
-                            pcall(_G.MHBringMobsAt, enemyHrp.Position, function(otherMob)
-                                return otherMob ~= enemy
-                            end)
-                        end
 
-                        local targetPos = FA.getFarmPosition(enemyHrp, heightOffset)
+                        local targetPos = FA.farmPosition(enemyHrp)
                         local _, yaw, _ = enemyHrp.CFrame:ToOrientation()
                         local targetCFrame = CFrame.new(targetPos) * CFrame.fromOrientation(0, yaw, 0)
                         local distance = (hrp.Position - targetPos).Magnitude
@@ -11962,13 +11953,13 @@ _G.MHSpawn(function()
                             -- KHÔNG quay về cổng/Cake Land để tránh làm hỏng lượt đánh boss.
                             targetEnemy = nil
                             if currentFlyTween then currentFlyTween:Cancel(); currentFlyTween = nil end
-                            FA.hoverSet(hrp, FA.getFarmPosition(Q.cakeLastBossPos, heightOffset))
+                            FA.hoverSet(hrp, FA.farmPosition(Q.cakeLastBossCFrame or Q.cakeLastBossPos))
                             cakeStatusText.Text = "👑 Boss tạm thời mất — đang giữ vị trí chờ boss tải lại..."
                         elseif selectedFarmTarget == "Cake Prince" and Q.cakePortalTransitioned and cakePortalEntryAt > 0 then
                             targetEnemy = nil
                             if currentFlyTween then currentFlyTween:Cancel(); currentFlyTween = nil end
                             local holdPos = Q.cakePortalWaitPos or hrp.Position
-                            FA.hoverSet(hrp, FA.getFarmPosition(holdPos, heightOffset))
+                            FA.hoverSet(hrp, FA.farmPosition(holdPos))
                             cakeStatusText.Text = "🚪 Đã qua cổng — đang chờ tải/tìm boss Cake Prince..."
                         else
                         local destinationPos = nil
@@ -12009,7 +12000,7 @@ _G.MHSpawn(function()
                             -- Khi cổng mở, bay tới đúng mặt cổng thay vì lơ lửng cao hơn nó.
                             local islandTargetPos = cakeGateEntry
                                 and (CAKE_PRINCE_GATE_POS + Vector3.new(0, 1.5, 0))
-                                or FA.getFarmPosition(destinationPos, heightOffset)
+                                or FA.farmPosition(destinationPos)
                             local distToIsland = (hrp.Position - islandTargetPos).Magnitude
                             
                             local approachThreshold = cakeGateEntry and 8 or 20
@@ -15258,320 +15249,63 @@ function Q.pickLevelTarget(playerPos)
 end
 
 
+
+-- =========================================================
+-- TAB RAID + GOM QUÁI (Bring Mob) + AUTO LAW RAID
+-- Ghép từ bản "Intelligent Raid" (Raid module v3). Toàn bộ nằm trong một hàm tự gọi
+-- để không làm tăng số biến local ở cấp cao nhất của script (giới hạn 200).
+-- =========================================================
 ;(function()
--- =========================================================
--- BF ADD-ON: ESP PLAYER + RAID + BRING MOBS
--- Tách scope bằng loadstring để không đụng giới hạn local của main.lua.
--- =========================================================
-local MHBFAddon = nil
-do
-    local source = [===[
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local UserInputService  = game:GetService("UserInputService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService      = game:GetService("TweenService")
-
-local Q -- bảng dùng chung (portal Sea 3, transit cổng Thuyền Ma, rejoin...)
--- Khai báo trước: các vòng farm ở trên và UI ở dưới dùng những tên này.
-local RAID_FIXED, raidFarmEnabled, isRaidActive
-local setRaidHold, setRaidNoclip, restoreCharacterCollision, cancelRaidFlight, stopRaidPositionLock
-
--- =========================================================
--- BỘ BAY ỔN ĐỊNH (thay Tween CFrame của HumanoidRootPart)
--- =========================================================
-_G.__FlyN = _G.__FlyN or 0
-local TweenWrap
-do
-    local Real = TweenService
-
-    local function newFlyTween(hrp, info, props)
-        local goalCF = props.CFrame
-        local self = { PlaybackState = Enum.PlaybackState.Begin }
-        local handlers = {}
-        local conn
-        local counted = false
-
-        self.Completed = {
-            Connect = function(_, fn)
-                table.insert(handlers, fn)
-                return { Disconnect = function() end }
-            end,
-        }
-
-        local function finish(state)
-            if conn then conn:Disconnect(); conn = nil end
-            if counted then
-                counted = false
-                _G.__FlyN = math.max(0, (_G.__FlyN or 0) - 1)
-            end
-            self.PlaybackState = state
-            for _, fn in ipairs(handlers) do _G.MHSpawn(fn, state) end
+local gen = _G.MHGen
+-- Connect có kiểm tra phiên: khi menu bị xóa (MHGen tăng) thì tự ngắt kết nối.
+local function bindGen(signal, fn)
+    local conn
+    conn = signal:Connect(function(...)
+        if _G.MHGen ~= gen then
+            if conn then conn:Disconnect() end
+            return
         end
-
-        function self:Cancel()
-            if self.PlaybackState == Enum.PlaybackState.Playing then
-                finish(Enum.PlaybackState.Cancelled)
-            end
-        end
-        function self:Pause() self:Cancel() end
-        function self:Destroy() self:Cancel() end
-
-        function self:Play()
-            if self.PlaybackState == Enum.PlaybackState.Playing then return end
-            self.PlaybackState = Enum.PlaybackState.Playing
-            _G.__FlyN = (_G.__FlyN or 0) + 1
-            counted = true
-
-            local pos = hrp.Position
-            local dist0 = (goalCF.Position - pos).Magnitude
-            local speed = math.clamp(dist0 / math.max(info.Time, 0.05), 40, 600)
-
-            local portalAPI = Q and Q.ThirdSeaPortals
-            if portalAPI and not _G.__MHThirdSeaPortalBypass then
-                local okPlan, plan = pcall(function()
-                    return portalAPI.makePlan(hrp.Position, goalCF.Position)
-                end)
-                if okPlan and plan then
-                    self.__MHPortalRouted = true
-                    _G.MHSpawn(function()
-                        local okRoute, reached = pcall(function()
-                            return portalAPI.execute(hrp, goalCF, speed, function()
-                                return self.PlaybackState == Enum.PlaybackState.Playing
-                            end, plan)
-                        end)
-                        self.__MHPortalRouted = false
-                        if self.PlaybackState == Enum.PlaybackState.Playing then
-                            finish(okRoute and reached == true and Enum.PlaybackState.Completed or Enum.PlaybackState.Cancelled)
-                        end
-                    end)
-                    return
-                end
-            end
-
-            conn = RunService.Heartbeat:Connect(function(dt)
-                if not hrp.Parent then finish(Enum.PlaybackState.Cancelled) return end
-                dt = math.min(dt, 0.1)
-                local actual = hrp.Position
-                if (actual - pos).Magnitude > 40 then pos = actual end
-                local delta = goalCF.Position - pos
-                local d = delta.Magnitude
-                local step = speed * dt
-                if d <= step then
-                    hrp.CFrame = goalCF
-                    hrp.AssemblyLinearVelocity = Vector3.zero
-                    hrp.AssemblyAngularVelocity = Vector3.zero
-                    finish(Enum.PlaybackState.Completed)
-                    return
-                end
-                pos = pos + delta.Unit * step
-                hrp.CFrame = (goalCF - goalCF.Position) + pos
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                hrp.AssemblyAngularVelocity = Vector3.zero
-                local ch = hrp.Parent
-                if ch then
-                    for _, part in ipairs(ch:GetChildren()) do
-                        if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
-                    end
-                end
-            end)
-        end
-        return self
-    end
-
-    TweenWrap = setmetatable({}, {
-        __index = function(_, k)
-            if k == "Create" then
-                return function(_, inst, info, props)
-                    if typeof(inst) == "Instance" and inst.Name == "HumanoidRootPart" and inst:IsA("BasePart")
-                        and type(props) == "table" and next(props) == "CFrame" and next(props, "CFrame") == nil then
-                        return newFlyTween(inst, info, props)
-                    end
-                    return Real:Create(inst, info, props)
-                end
-            end
-            local v = Real[k]
-            if type(v) == "function" then
-                return function(_, ...) return v(Real, ...) end
-            end
-            return v
-        end,
-    })
-end
-local TweenService_ = TweenWrap
-
-local okVIM, VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end)
-local okVU, VirtualUser          = pcall(function() return game:GetService("VirtualUser") end)
-
-local LocalPlayer = Players.LocalPlayer
-if not LocalPlayer then
-    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-    LocalPlayer = Players.LocalPlayer
-end
-
-local function getCommF()
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    return remotes and remotes:FindFirstChild("CommF_")
+        return fn(...)
+    end)
+    return conn
 end
 
 local function getPlayerRoot()
-    local char = LocalPlayer.Character
-    return char and char:FindFirstChild("HumanoidRootPart")
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
 end
 
--- =========================================================
--- LƯU CÀI ĐẶT (file MinhHub_Settings.json)
--- =========================================================
-do
-    local HttpService = game:GetService("HttpService")
-    local SETTINGS_FILE = "MinhHub_Settings.json"
-    local data = {}
-    pcall(function()
-        if type(isfile) == "function" and type(readfile) == "function" and isfile(SETTINGS_FILE) then
-            local decoded = HttpService:JSONDecode(readfile(SETTINGS_FILE))
-            if type(decoded) == "table" then data = decoded end
-        end
-    end)
-    local store = {data = data}
-    function store.save()
-        pcall(function()
-            if type(writefile) == "function" then
-                writefile(SETTINGS_FILE, HttpService:JSONEncode(store.data))
-            end
-        end)
-    end
-    -- Dùng chung cấu hình do code main.lua quản lý; không ghi đè store toàn cục.
+local TweenService_ = TweenService   -- TweenService của script này đã được bọc bộ bay ổn định
+local currentRaidTween
 
-    if data.autoTeam ~= nil then _G.MinhHubAutoSelectTeam = (data.autoTeam == true) end
-    if data.team == "Marines" or data.team == "Pirates" then _G.MinhHubSelectedTeam = data.team end
-    if _G.MinhHubAutoSelectTeam == nil then _G.MinhHubAutoSelectTeam = true end
-    if _G.MinhHubSelectedTeam == nil then _G.MinhHubSelectedTeam = "Pirates" end
-end
-
--- =========================================================
--- LEVEL & SEA
--- =========================================================
-local function getLevel()
-    local data = LocalPlayer:FindFirstChild("Data")
-    if data and data:FindFirstChild("Level") then
-        return data.Level.Value
-    end
-    return 1
-end
-
-local placeId = game.PlaceId
-local World1 = (placeId == 2753915549 or placeId == 85211729168715)
-local World2 = (placeId == 4442272183 or placeId == 79091703265657)
-local World3 = (placeId == 7449423635 or placeId == 100117331123089)
-if not (World1 or World2 or World3) then
-    local lvl = getLevel()
-    if lvl < 700 then World1 = true
-    elseif lvl < 1500 then World2 = true
-    else World3 = true end
-end
-
--- =========================================================
--- TRẠNG THÁI CHUNG
--- =========================================================
-local targetEnemy = nil
-local currentFlyTween = nil
-local currentRaidTween = nil
-
-local autoAfkEnabled          = false
-local autoHakiEnabled         = false
-local autoObservationEnabled  = false
-local autoRaceV3Enabled       = false
-local autoRaceV4Enabled       = false
-local autoRaidEnabled         = false
-local autoBuyChipEnabled      = false
-local autoStartRaidEnabled    = false
-local selectedRaidChip        = "Flame"
-local fastAttackEnabled       = false
-local maxAttackTargets        = 2
-local flySpeed                = 190
-local selectedWeapon          = "Melee"
-local weaponTypes             = {"Melee", "Sword", "Blox Fruit", "Gun"}
-
--- Khai báo trước vì các vòng farm được tạo ở phía trên phần định nghĩa hàm.
-local equipSelectedWeapon
-local flyTo, cancelFarmTween
-
-local FA = {
-    playerEnabled    = false,
-    maxPlayers       = 2,
-    auto             = false,
-    interval         = 0.05,
-    gunClickEnabled  = false,
-    gunClickInterval = 0.07,
-}
-
-_G.SelectChip         = "Flame"
-_G.AutoBuyChip        = false
-_G.StartRaid          = false
-_G.Dungeon            = false
-_G.AutoLawRaid        = false
-_G.RaidKillAura       = true
-_G.RaidKillAuraIsland = 4
-_G.RaidKillAuraReset  = false -- không ép Humanoid.Health = 0 trong vòng gom
+-- Trạng thái Raid (module dùng trực tiếp; đồng bộ với cờ _G)
+local autoRaidEnabled      = false
+local autoBuyChipEnabled   = false
+local autoStartRaidEnabled = false
+local selectedRaidChip     = "Flame"
+_G.SelectChip          = selectedRaidChip
+_G.StartRaid           = false
+_G.Dungeon             = false
+_G.AutoBuyChip         = false
+_G.AutoLawRaid         = false
+if _G.RaidKillAura == nil then _G.RaidKillAura = true end
+_G.RaidKillAuraIsland  = _G.RaidKillAuraIsland or 4
+_G.RaidKillAuraReset   = false
 
 local raidChipsList = {
     "Flame", "Ice", "Quake", "Light", "Dark",
     "Spider", "Magma", "Buddha", "Sand", "Dough", "Phoenix"
 }
 
--- =========================================================
--- FARM MOBS (TAB FARM)
--- =========================================================
-local autoFarmEnabled   = false
-local farmHeight        = 8
-local farmBringEnabled  = false
-local farmStatus        = "Idle"
-local farmSession       = 0
-local farmLockConn      = nil
-local farmLockMob       = nil
-_G.AutoFarmMobs         = false
-_G.FarmBring            = false
-
-local function getMobHeadPos(mob)
-    if not mob then return nil end
-    local head = mob:FindFirstChild("Head")
-    if head and head:IsA("BasePart") then
-        return head.Position + Vector3.new(0, farmHeight, 0)
-    end
-    local mh = mob:FindFirstChild("HumanoidRootPart")
-    if mh then
-        return mh.Position + Vector3.new(0, 3 + farmHeight, 0)
-    end
-    return nil
-end
-
-local function getNearestMob(maxDist)
-    local hrp = getPlayerRoot()
-    if not hrp then return nil end
-    local folder = workspace:FindFirstChild("Enemies")
-    if not folder then return nil end
-    local best, bestD = nil, maxDist or 2500
-    for _, m in ipairs(folder:GetChildren()) do
-        if m:IsA("Model") then
-            local hum = m:FindFirstChildOfClass("Humanoid")
-            local mh = m:FindFirstChild("HumanoidRootPart")
-            if hum and mh and hum.Health > 0 then
-                local d = (mh.Position - hrp.Position).Magnitude
-                if d < bestD then bestD, best = d, m end
-            end
-        end
-    end
-    return best
-end
+-- Khai báo trước các tên mà module gán giá trị sau.
+local RAID_FIXED, raidFarmEnabled, isRaidActive
+local setRaidHold, setRaidNoclip, restoreCharacterCollision, cancelRaidFlight, stopRaidPositionLock
 
 -- =========================================================
--- BỘ GOM QUÁI DÙNG CHUNG: FARM THƯỜNG / BONES / KATAKURI / RAID
--- Chạy theo nhịp, giới hạn mục tiêu và xếp quái thành vòng để tránh
--- chồng nhiều Humanoid vào một CFrame gây giật/đứng hình.
+-- BỘ GOM QUÁI DÙNG CHUNG (farm thường / Raid)
 -- =========================================================
 local BRING_SCAN_INTERVAL = 0.28
 local BRING_MAX_TARGETS = 10
-local BRING_RADIUS = 320
 local BRING_MOVE_EPSILON = 4.0
 local bringNextScanAt = 0
 local bringSlots = setmetatable({}, {__mode = "k"})
@@ -15670,1633 +15404,9 @@ local function bringMobsStable(anchorPos, radius, maxTargets, filterFn)
     return gathered
 end
 
-local function farmBringMobs(anchorPos, radius, filterFn, maxTargets)
-    return bringMobsStable(anchorPos, radius or 350, maxTargets or BRING_MAX_TARGETS, filterFn)
-end
-
-local function stopFarmHeadLock()
-    farmLockMob = nil
-    if farmLockConn then
-        pcall(function() farmLockConn:Disconnect() end)
-        farmLockConn = nil
-    end
-end
-
-local function startFarmHeadLock(mob)
-    farmLockMob = mob
-    if farmLockConn then return end
-    farmLockConn = RunService.Heartbeat:Connect(function()
-        -- Head-lock phải chạy cho cả Auto Farm Mobs, Bones và Katakuri/Cake.
-        -- Trước đây chỉ kiểm tra autoFarmEnabled nên hai chế độ đặc biệt không được giữ vị trí.
-        local farmLockEnabled = autoFarmEnabled
-            or _G.AutoFarmMobs
-            or _G.AutoFarmBones
-            or _G.AutoFarmKuri
-            or _G.AutoFarmKatakuri
-        if not farmLockEnabled then
-            stopFarmHeadLock()
-            return
-        end
-        if not farmLockMob or not farmLockMob.Parent then return end
-        local root = getPlayerRoot()
-        local pos = getMobHeadPos(farmLockMob)
-        if not root or not pos then return end
-        local mHum = farmLockMob:FindFirstChildOfClass("Humanoid")
-        if not mHum or mHum.Health <= 0 then return end
-        root.CFrame = CFrame.new(pos)
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
-    end)
-end
-
-_G.MHSpawn(function()
-    while task.wait(0.1) do
-        pcall(function()
-            if not autoFarmEnabled and not _G.AutoFarmMobs then
-                if farmStatus ~= "Idle" then farmStatus = "Idle" end
-                stopFarmHeadLock()
-                return
-            end
-            if (RAID_FIXED and RAID_FIXED.running)
-                or (type(raidFarmEnabled) == "function" and type(isRaidActive) == "function"
-                    and raidFarmEnabled() and isRaidActive()) then
-                farmStatus = "Tạm dừng (đang Raid)"
-                stopFarmHeadLock()
-                return
-            end
-            if _G.AutoLawRaid then
-                farmStatus = "Tạm dừng (Law Raid)"
-                stopFarmHeadLock()
-                return
-            end
-
-            local mySession = farmSession
-            local hrp = getPlayerRoot()
-            local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-            if not hrp or not hum or hum.Health <= 0 then
-                farmStatus = "Chờ nhân vật..."
-                stopFarmHeadLock()
-                return
-            end
-
-            pcall(function()
-                if type(equipSelectedWeapon) == "function" then equipSelectedWeapon() end
-            end)
-            local mob = getNearestMob(3000)
-            if not mob or not mob.Parent then
-                targetEnemy = nil
-                stopFarmHeadLock()
-                farmStatus = "Không thấy quái gần..."
-                return
-            end
-
-            local mh = mob:FindFirstChild("HumanoidRootPart")
-            local mHum = mob:FindFirstChildOfClass("Humanoid")
-            if not mh or not mHum or mHum.Health <= 0 then
-                targetEnemy = nil
-                stopFarmHeadLock()
-                return
-            end
-
-            targetEnemy = mob
-            local dest = getMobHeadPos(mob)
-            if not dest then return end
-            local dist = (hrp.Position - dest).Magnitude
-
-            if farmBringEnabled or _G.FarmBring then
-                farmBringMobs(mh.Position, BRING_RADIUS, function(otherMob)
-                    return otherMob ~= mob
-                end)
-            end
-
-            if dist > 10 then
-                stopFarmHeadLock()
-                farmStatus = "Bay lên đầu: " .. tostring(mob.Name)
-                if type(cancelFarmTween) == "function" then cancelFarmTween() end
-                local spd = math.clamp(flySpeed or 190, 60, 350)
-                local duration = math.max(0.08, dist / spd)
-                local tw = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
-                    CFrame = CFrame.new(dest)
-                })
-                currentFlyTween = tw
-                tw:Play()
-                local t0 = tick()
-                while tw.PlaybackState == Enum.PlaybackState.Playing
-                    and tick() - t0 < duration + 1.2
-                    and autoFarmEnabled
-                    and mySession == farmSession do
-                    if not mob.Parent or not mHum or mHum.Health <= 0 then break end
-                    local live = getMobHeadPos(mob)
-                    if live and (live - dest).Magnitude > 4 then
-                        dest = live
-                        pcall(function() tw:Cancel() end)
-                        break
-                    end
-                    task.wait()
-                end
-                if currentFlyTween == tw then currentFlyTween = nil end
-                if tw.PlaybackState == Enum.PlaybackState.Playing then pcall(function() tw:Cancel() end) end
-            else
-                farmStatus = "Farm đầu: " .. tostring(mob.Name) .. " (" .. math.floor(mHum.Health) .. " HP)"
-                startFarmHeadLock(mob)
-            end
-        end)
-    end
-end)
 
 -- =========================================================
--- FARM BONES + FARM KATAKURI (CAKE)
--- =========================================================
-local autoBonesEnabled = false
-local autoKuriEnabled  = false  -- Farm Katakuri / Cake Land
-local bonesStatus = "Idle"
-local kuriStatus  = "Idle"
-_G.AutoFarmBones = false
-_G.AutoFarmKuri  = false
-_G.AutoFarmKatakuri = false
-
--- Quái drop Bones (Haunted Castle - Sea 3)
-local BONE_MOBS = {
-    ["Reborn Skeleton"] = true,
-    ["Living Zombie"] = true,
-    ["Posessed Mummy"] = true,
-    ["Possessed Mummy"] = true,
-    ["Demonic Soul"] = true,
-    ["Skeleton"] = true,
-    ["Zombie"] = true,
-}
--- Vùng Haunted Castle (Sea 3)
-local BONE_AREA = CFrame.new(-9517.0, 172.0, 6079.0)
-local BONE_RADIUS = 450
-
--- Quái Cake / Katakuri island (Sea 3)
-local KURI_MOBS = {
-    ["Cookie Crafter"] = true,
-    ["Cake Guard"] = true,
-    ["Baking Staff"] = true,
-    ["Head Baker"] = true,
-    ["Cake Prince"] = true,
-    ["Dough King"] = true,
-    ["Cookie"] = true,
-    ["Baker"] = true,
-}
-local KURI_AREA = CFrame.new(-2092.0, 70.0, -12161.0)
-local KURI_RADIUS = 550
-
-local function isBoneMob(name)
-    if not name then return false end
-    if BONE_MOBS[name] then return true end
-    local lower = string.lower(name)
-    if string.find(lower, "skeleton", 1, true) then return true end
-    if string.find(lower, "zombie", 1, true) then return true end
-    if string.find(lower, "mummy", 1, true) then return true end
-    if string.find(lower, "demonic soul", 1, true) then return true end
-    return false
-end
-
-local function isKuriMob(name)
-    if not name then return false end
-    if KURI_MOBS[name] then return true end
-    local lower = string.lower(name)
-    if string.find(lower, "cookie", 1, true) then return true end
-    if string.find(lower, "cake", 1, true) then return true end
-    if string.find(lower, "baker", 1, true) then return true end
-    if string.find(lower, "baking", 1, true) then return true end
-    return false
-end
-
-local function getNamedMobNear(filterFn, areaCF, radius, maxDist)
-    local hrp = getPlayerRoot()
-    if not hrp then return nil end
-    local folder = workspace:FindFirstChild("Enemies")
-    if not folder then return nil end
-    local best, bestD = nil, maxDist or 3500
-    local areaPos = areaCF and areaCF.Position
-    for _, m in ipairs(folder:GetChildren()) do
-        if m:IsA("Model") and filterFn(m.Name) then
-            local hum = m:FindFirstChildOfClass("Humanoid")
-            local mh = m:FindFirstChild("HumanoidRootPart")
-            if hum and mh and hum.Health > 0 then
-                local okArea = true
-                if areaPos and radius then
-                    okArea = (mh.Position - areaPos).Magnitude <= radius
-                end
-                if okArea then
-                    local d = (mh.Position - hrp.Position).Magnitude
-                    if d < bestD then bestD, best = d, m end
-                end
-            end
-        end
-    end
-    -- Chỉ chọn mob thuộc đúng khu farm, không lấy mob ở đảo khác.
-    return best
-end
-
-local function goToFarmArea(areaCF, statusRef, enabledFn)
-    local hrp = getPlayerRoot()
-    if not hrp or not areaCF then
-        statusRef.value = "Không tìm thấy nhân vật / khu farm"
-        return false
-    end
-
-    local dist = (hrp.Position - areaCF.Position).Magnitude
-    if dist <= 80 then
-        statusRef.value = "Đã đến khu farm"
-        return true
-    end
-
-    statusRef.value = "Đang bay đến đảo farm..."
-    pcall(function()
-        LocalPlayer:RequestStreamAroundAsync(areaCF.Position)
-    end)
-
-    -- Thử cổng Sea 3 trước nếu khoảng cách rất xa, sau đó vẫn bay nốt tới đảo.
-    if World3 and dist > 3000 then
-        local commF = getCommF()
-        if commF then
-            pcall(function()
-                commF:InvokeServer("requestEntrance", areaCF.Position)
-            end)
-            task.wait(0.8)
-            hrp = getPlayerRoot()
-            if not hrp then
-                statusRef.value = "Đang chờ nhân vật sau khi qua cổng..."
-                return false
-            end
-        end
-    end
-
-    -- Không dịch chuyển CFrame tức thời: luôn dùng luồng bay chung.
-    if type(flyTo) ~= "function" then
-        statusRef.value = "Hàm bay chưa sẵn sàng"
-        return false
-    end
-
-    flyTo(areaCF * CFrame.new(0, 20, 0), math.clamp(flySpeed or 190, 60, 350), function()
-        return enabledFn() and getPlayerRoot() ~= nil
-    end)
-
-    hrp = getPlayerRoot()
-    local arrived = hrp ~= nil and (hrp.Position - areaCF.Position).Magnitude <= 120
-    statusRef.value = arrived and "Đã đến đảo farm" or "Chưa đến được đảo - đang thử lại"
-    return arrived
-end
-
-local function farmSpecialLoop(opts)
-    -- opts: enabledFn, setStatus, areaCF, filterFn, label, radius
-    local session = 0
-    _G.MHSpawn(function()
-        while task.wait(0.12) do
-            local ok, err = pcall(function()
-                if not opts.enabledFn() then
-                    opts.setStatus("Idle")
-                    return
-                end
-                -- Tạm dừng khi Raid / Law / farm mobs thường (ưu tiên)
-                if RAID_FIXED and RAID_FIXED.running then
-                    opts.setStatus("Tạm dừng (Raid)")
-                    return
-                end
-                if type(raidFarmEnabled) == "function" and type(isRaidActive) == "function"
-                    and raidFarmEnabled() and isRaidActive() then
-                    opts.setStatus("Tạm dừng (Raid)")
-                    return
-                end
-                if _G.AutoLawRaid then
-                    opts.setStatus("Tạm dừng (Law)")
-                    return
-                end
-                if autoFarmEnabled or _G.AutoFarmMobs then
-                    opts.setStatus("Tạm dừng (Farm Mobs)")
-                    return
-                end
-
-                if not (World2 or World3) then
-                    opts.setStatus("Chỉ Sea 2/3")
-                    return
-                end
-                -- Bones / Kuri chủ yếu Sea 3
-                if not World3 then
-                    opts.setStatus("Cần Sea 3")
-                    return
-                end
-
-                local hrp = getPlayerRoot()
-                local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-                if not hrp or not hum or hum.Health <= 0 then
-                    opts.setStatus("Chờ nhân vật...")
-                    return
-                end
-
-                pcall(function()
-                    if type(equipSelectedWeapon) == "function" then equipSelectedWeapon() end
-                end)
-
-                -- Tới khu nếu chưa gần
-                local areaPos = opts.areaCF.Position
-                if (hrp.Position - areaPos).Magnitude > (opts.radius or 450) then
-                    local statusBox = { value = opts.label .. ": đang bay đến đảo..." }
-                    opts.setStatus(statusBox.value)
-                    goToFarmArea(opts.areaCF, statusBox, opts.enabledFn)
-                    opts.setStatus(opts.label .. ": " .. statusBox.value)
-                    return
-                end
-
-                local mob = getNamedMobNear(opts.filterFn, opts.areaCF, opts.radius, 4000)
-                if not mob then
-                    -- đứng giữa khu chờ spawn
-                    targetEnemy = nil
-                    if type(stopFarmHeadLock) == "function" then stopFarmHeadLock() end
-                    opts.setStatus(opts.label .. ": chờ quái spawn...")
-                    local dest = opts.areaCF * CFrame.new(0, 25, 0)
-                    if (hrp.Position - dest.Position).Magnitude > 40 then
-                        if type(flyTo) == "function" then
-                            flyTo(dest, math.clamp(flySpeed or 190, 60, 350), opts.enabledFn)
-                        end
-                    end
-                    return
-                end
-
-                local mh = mob:FindFirstChild("HumanoidRootPart")
-                local mHum = mob:FindFirstChildOfClass("Humanoid")
-                if not mh or not mHum or mHum.Health <= 0 then
-                    targetEnemy = nil
-                    return
-                end
-
-                targetEnemy = mob
-                local dest = getMobHeadPos and getMobHeadPos(mob) or (mh.Position + Vector3.new(0, farmHeight or 8, 0))
-                local dist = (hrp.Position - dest).Magnitude
-
-                if farmBringEnabled or _G.FarmBring then
-                    if type(farmBringMobs) == "function" then
-                        farmBringMobs(mh.Position, BRING_RADIUS, function(otherMob)
-                            return otherMob ~= mob and opts.filterFn(otherMob.Name)
-                        end, BRING_MAX_TARGETS)
-                    end
-                end
-
-                if dist > 12 then
-                    if type(stopFarmHeadLock) == "function" then stopFarmHeadLock() end
-                    opts.setStatus(opts.label .. ": bay lên đầu " .. tostring(mob.Name))
-                    if type(cancelFarmTween) == "function" then cancelFarmTween() end
-                    local spd = math.clamp(flySpeed or 190, 60, 350)
-                    local duration = math.max(0.08, dist / spd)
-                    local tw = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
-                        CFrame = CFrame.new(dest)
-                    })
-                    currentFlyTween = tw
-                    tw:Play()
-                    local t0 = tick()
-                    while tw.PlaybackState == Enum.PlaybackState.Playing
-                        and tick() - t0 < duration + 1.2
-                        and opts.enabledFn() do
-                        if not mob.Parent or not mHum or mHum.Health <= 0 then break end
-                        task.wait()
-                    end
-                    if currentFlyTween == tw then currentFlyTween = nil end
-                    if tw.PlaybackState == Enum.PlaybackState.Playing then pcall(function() tw:Cancel() end) end
-                else
-                    opts.setStatus(opts.label .. ": " .. tostring(mob.Name) .. " (" .. math.floor(mHum.Health) .. " HP)")
-                    if type(startFarmHeadLock) == "function" then
-                        startFarmHeadLock(mob)
-                    else
-                        hrp.CFrame = CFrame.new(dest)
-                        hrp.AssemblyLinearVelocity = Vector3.zero
-                    end
-                end
-            end)
-            if not ok then
-                opts.setStatus("Lỗi: " .. tostring(err))
-            end
-        end
-    end)
-end
-
--- Bones loop
-farmSpecialLoop({
-    label = "Bones",
-    areaCF = BONE_AREA,
-    radius = BONE_RADIUS,
-    filterFn = isBoneMob,
-    enabledFn = function()
-        return autoBonesEnabled or _G.AutoFarmBones
-    end,
-    setStatus = function(s)
-        bonesStatus = s
-        if autoBonesEnabled or _G.AutoFarmBones then
-            farmStatus = s
-        end
-    end,
-})
-
--- Katakuri / Cake loop
-farmSpecialLoop({
-    label = "Kuri/Cake",
-    areaCF = KURI_AREA,
-    radius = KURI_RADIUS,
-    filterFn = isKuriMob,
-    enabledFn = function()
-        return autoKuriEnabled or _G.AutoFarmKuri or _G.AutoFarmKatakuri
-    end,
-    setStatus = function(s)
-        kuriStatus = s
-        if autoKuriEnabled or _G.AutoFarmKuri or _G.AutoFarmKatakuri then
-            farmStatus = s
-        end
-    end,
-})
-
--- =========================================================
--- ESP PLAYER (tracer + khung trắng/đen)
--- ScreenGui + Highlight (ổn định trên mọi executor Blox Fruits)
--- Drawing API dùng thêm nếu có
--- =========================================================
-local ESP = {
-    enabled      = false,
-    tracers      = true,
-    boxes        = true,
-    names        = true,
-    maxDistance  = 4000,
-    objects      = {},
-}
-_G.MHEsp = ESP
-
-local hasDrawing = false
-pcall(function()
-    if typeof(Drawing) == "table" and type(Drawing.new) == "function" then
-        local t = Drawing.new("Line")
-        if t then
-            hasDrawing = true
-            pcall(function() t:Remove() end)
-        end
-    end
-end)
-
-local espGuiParent
-pcall(function()
-    if gethui then espGuiParent = gethui() end
-end)
-if not espGuiParent then
-    pcall(function() espGuiParent = game:GetService("CoreGui") end)
-end
-if not espGuiParent then
-    espGuiParent = LocalPlayer:WaitForChild("PlayerGui")
-end
-
-local espScreen = Instance.new("ScreenGui")
-espScreen.Name = "MinhHubESP"
-espScreen.ResetOnSpawn = false
-espScreen.IgnoreGuiInset = true
-espScreen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-espScreen.DisplayOrder = 1000
-espScreen.Enabled = true
-pcall(function()
-    if syn and syn.protect_gui then syn.protect_gui(espScreen) end
-end)
-pcall(function()
-    if protect_gui then protect_gui(espScreen) end
-end)
-espScreen.Parent = espGuiParent
-
-local function espDestroyObj(obj)
-    if not obj then return end
-    pcall(function()
-        if typeof(obj) == "Instance" then
-            obj:Destroy()
-        elseif type(obj) == "table" or type(obj) == "userdata" then
-            if obj.Remove then obj:Remove()
-            elseif obj.Destroy then obj:Destroy() end
-        end
-    end)
-end
-
-local function espClearPlayer(plr)
-    local pack = ESP.objects[plr]
-    if not pack then return end
-    for _, obj in pairs(pack) do
-        espDestroyObj(obj)
-    end
-    ESP.objects[plr] = nil
-end
-
-local function espClearAll()
-    for plr in pairs(ESP.objects) do
-        espClearPlayer(plr)
-    end
-    ESP.objects = {}
-end
-_G.MHEspClear = espClearAll
-
-local function espWorldToScreen(pos)
-    local cam = workspace.CurrentCamera
-    if not cam then return Vector2.zero, false end
-    local v, onScreen = cam:WorldToViewportPoint(pos)
-    return Vector2.new(v.X, v.Y), (onScreen and v.Z > 0)
-end
-
-local function makeDraw(kind, props)
-    if not hasDrawing then return nil end
-    local ok, d = pcall(function() return Drawing.new(kind) end)
-    if not ok or not d then return nil end
-    for k, v in pairs(props or {}) do
-        pcall(function() d[k] = v end)
-    end
-    return d
-end
-
-local function espEnsure(plr)
-    if ESP.objects[plr] then return ESP.objects[plr] end
-    local pack = {}
-
-    -- === ScreenGui box (đen ngoài + trắng trong) ===
-    local box = Instance.new("Frame")
-    box.Name = "Box_" .. plr.Name
-    box.BackgroundTransparency = 1
-    box.BorderSizePixel = 0
-    box.Visible = false
-    box.ZIndex = 10
-    box.Parent = espScreen
-    local stBlack = Instance.new("UIStroke")
-    stBlack.Thickness = 3
-    stBlack.Color = Color3.new(0, 0, 0)
-    stBlack.LineJoinMode = Enum.LineJoinMode.Miter
-    stBlack.Parent = box
-    local stWhite = Instance.new("UIStroke")
-    stWhite.Thickness = 1.5
-    stWhite.Color = Color3.new(1, 1, 1)
-    stWhite.LineJoinMode = Enum.LineJoinMode.Miter
-    stWhite.Parent = box
-    pack.guiBox = box
-
-    -- === Tracer line ===
-    local line = Instance.new("Frame")
-    line.Name = "Tracer_" .. plr.Name
-    line.AnchorPoint = Vector2.new(0.5, 0.5)
-    line.BackgroundColor3 = Color3.new(1, 1, 1)
-    line.BorderSizePixel = 0
-    line.Visible = false
-    line.ZIndex = 9
-    line.Parent = espScreen
-    local lineStroke = Instance.new("UIStroke")
-    lineStroke.Thickness = 2
-    lineStroke.Color = Color3.new(0, 0, 0)
-    lineStroke.Parent = line
-    pack.guiTracer = line
-
-    -- === Name label ===
-    local lbl = Instance.new("TextLabel")
-    lbl.Name = "Name_" .. plr.Name
-    lbl.BackgroundTransparency = 1
-    lbl.Font = Enum.Font.GothamBold
-    lbl.TextSize = 14
-    lbl.TextColor3 = Color3.new(1, 1, 1)
-    lbl.TextStrokeTransparency = 0
-    lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    lbl.TextXAlignment = Enum.TextXAlignment.Center
-    lbl.Visible = false
-    lbl.ZIndex = 11
-    lbl.Parent = espScreen
-    pack.guiName = lbl
-
-    -- === Highlight 3D outline ===
-    local hl = Instance.new("Highlight")
-    hl.Name = "HL_" .. plr.Name
-    hl.FillColor = Color3.new(1, 1, 1)
-    hl.FillTransparency = 0.85
-    hl.OutlineColor = Color3.new(1, 1, 1)
-    hl.OutlineTransparency = 0
-    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.Enabled = false
-    hl.Parent = espScreen
-    pack.highlight = hl
-
-    -- === Drawing extras (nếu executor hỗ trợ) ===
-    if hasDrawing then
-        pack.dBoxO = makeDraw("Square", {Thickness=3, Filled=false, Color=Color3.new(0,0,0), Transparency=0, Visible=false})
-        pack.dBoxI = makeDraw("Square", {Thickness=1, Filled=false, Color=Color3.new(1,1,1), Transparency=0, Visible=false})
-        pack.dLineO = makeDraw("Line", {Thickness=3, Color=Color3.new(0,0,0), Transparency=0, Visible=false})
-        pack.dLineI = makeDraw("Line", {Thickness=1, Color=Color3.new(1,1,1), Transparency=0, Visible=false})
-        pack.dName = makeDraw("Text", {
-            Size=16, Center=true, Outline=true,
-            OutlineColor=Color3.new(0,0,0), Color=Color3.new(1,1,1),
-            Font=2, Transparency=0, Visible=false,
-        })
-    end
-
-    ESP.objects[plr] = pack
-    return pack
-end
-
-local function espUpdate()
-    if not ESP.enabled then
-        if next(ESP.objects) ~= nil then
-            espClearAll()
-        end
-        return
-    end
-
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    local myRoot = getPlayerRoot()
-    local vp = cam.ViewportSize
-    local screenTop = Vector2.new(vp.X * 0.5, 2)
-    local seen = {}
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local char = plr.Character
-            if char then
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                local root = char:FindFirstChild("HumanoidRootPart")
-                local head = char:FindFirstChild("Head")
-                if hum and root and hum.Health > 0 then
-                    local dist = 0
-                    if myRoot then
-                        dist = (root.Position - myRoot.Position).Magnitude
-                    end
-                    if dist <= ESP.maxDistance then
-                        seen[plr] = true
-                        local pack = espEnsure(plr)
-
-                        local topWorld = head and (head.Position + Vector3.new(0, 0.8, 0)) or (root.Position + Vector3.new(0, 2.2, 0))
-                        local botWorld = root.Position - Vector3.new(0, 3.0, 0)
-                        local midWorld = root.Position
-
-                        local top2d, onT = espWorldToScreen(topWorld)
-                        local bot2d, onB = espWorldToScreen(botWorld)
-                        local mid2d, onM = espWorldToScreen(midWorld)
-                        local onScreen = onT or onB or onM
-
-                        -- BOX 2D
-                        if ESP.boxes and onScreen and onT and onB then
-                            local h = math.abs(top2d.Y - bot2d.Y)
-                            local w = math.max(h * 0.55, 16)
-                            local y = math.min(top2d.Y, bot2d.Y)
-                            local x = mid2d.X - w * 0.5
-                            pack.guiBox.Size = UDim2.fromOffset(w, math.max(h, 22))
-                            pack.guiBox.Position = UDim2.fromOffset(x, y)
-                            pack.guiBox.Visible = true
-                            if pack.dBoxO and pack.dBoxI then
-                                local size = Vector2.new(w, math.max(h, 22))
-                                local pos = Vector2.new(x, y)
-                                pcall(function()
-                                    pack.dBoxO.Size = size; pack.dBoxO.Position = pos; pack.dBoxO.Visible = true
-                                    pack.dBoxI.Size = size; pack.dBoxI.Position = pos; pack.dBoxI.Visible = true
-                                end)
-                            end
-                        else
-                            pack.guiBox.Visible = false
-                            if pack.dBoxO then pcall(function() pack.dBoxO.Visible = false end) end
-                            if pack.dBoxI then pcall(function() pack.dBoxI.Visible = false end) end
-                        end
-
-                        -- TRACER
-                        if ESP.tracers and onScreen and onM then
-                            local delta = mid2d - screenTop
-                            local length = delta.Magnitude
-                            local mid = (screenTop + mid2d) * 0.5
-                            local angle = math.deg(math.atan2(delta.Y, delta.X))
-                            pack.guiTracer.Size = UDim2.fromOffset(math.max(length, 1), 2)
-                            pack.guiTracer.Position = UDim2.fromOffset(mid.X, mid.Y)
-                            pack.guiTracer.Rotation = angle
-                            pack.guiTracer.Visible = true
-                            if pack.dLineO and pack.dLineI then
-                                pcall(function()
-                                    pack.dLineO.From = screenTop; pack.dLineO.To = mid2d; pack.dLineO.Visible = true
-                                    pack.dLineI.From = screenTop; pack.dLineI.To = mid2d; pack.dLineI.Visible = true
-                                end)
-                            end
-                        else
-                            pack.guiTracer.Visible = false
-                            if pack.dLineO then pcall(function() pack.dLineO.Visible = false end) end
-                            if pack.dLineI then pcall(function() pack.dLineI.Visible = false end) end
-                        end
-
-                        -- NAME
-                        if ESP.names and onScreen and onT then
-                            pack.guiName.Text = string.format("%s [%.0fm]", plr.Name, dist)
-                            pack.guiName.Size = UDim2.fromOffset(220, 18)
-                            pack.guiName.Position = UDim2.fromOffset(mid2d.X - 110, math.min(top2d.Y, bot2d.Y) - 20)
-                            pack.guiName.Visible = true
-                            if pack.dName then
-                                pcall(function()
-                                    pack.dName.Text = pack.guiName.Text
-                                    pack.dName.Position = Vector2.new(mid2d.X, math.min(top2d.Y, bot2d.Y) - 18)
-                                    pack.dName.Visible = true
-                                end)
-                            end
-                        else
-                            pack.guiName.Visible = false
-                            if pack.dName then pcall(function() pack.dName.Visible = false end) end
-                        end
-
-                        -- HIGHLIGHT 3D
-                        if ESP.boxes then
-                            pack.highlight.Adornee = char
-                            pack.highlight.Enabled = true
-                            pack.highlight.OutlineColor = Color3.new(1, 1, 1)
-                        else
-                            pack.highlight.Enabled = false
-                            pack.highlight.Adornee = nil
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    for plr, pack in pairs(ESP.objects) do
-        if not seen[plr] then
-            if pack.guiBox then pack.guiBox.Visible = false end
-            if pack.guiTracer then pack.guiTracer.Visible = false end
-            if pack.guiName then pack.guiName.Visible = false end
-            if pack.highlight then
-                pack.highlight.Enabled = false
-                pack.highlight.Adornee = nil
-            end
-            if pack.dBoxO then pcall(function() pack.dBoxO.Visible = false end) end
-            if pack.dBoxI then pcall(function() pack.dBoxI.Visible = false end) end
-            if pack.dLineO then pcall(function() pack.dLineO.Visible = false end) end
-            if pack.dLineI then pcall(function() pack.dLineI.Visible = false end) end
-            if pack.dName then pcall(function() pack.dName.Visible = false end) end
-            if not plr.Parent then
-                espClearPlayer(plr)
-            end
-        end
-    end
-end
-
-RunService.RenderStepped:Connect(function()
-    pcall(espUpdate)
-end)
-
-Players.PlayerRemoving:Connect(function(plr)
-    espClearPlayer(plr)
-end)
-
-_G.MHEspDebug = function()
-    local n = 0
-    for _ in pairs(ESP.objects) do n = n + 1 end
-    return {
-        enabled = ESP.enabled,
-        hasDrawing = hasDrawing,
-        tracked = n,
-        players = #Players:GetPlayers() - 1,
-        guiParent = espScreen.Parent and espScreen.Parent:GetFullName() or "nil",
-        guiEnabled = espScreen.Enabled,
-    }
-end
-
--- =========================================================
--- HÀM BAY CHUNG
--- =========================================================
-cancelFarmTween = function()
-    if currentFlyTween then pcall(function() currentFlyTween:Cancel() end); currentFlyTween = nil end
-end
-
-local function stopAllFlying()
-    cancelFarmTween()
-    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
-    pcall(function()
-        local hrp = getPlayerRoot()
-        if hrp then
-            hrp.AssemblyLinearVelocity = Vector3.zero
-            hrp.AssemblyAngularVelocity = Vector3.zero
-        end
-    end)
-end
-
-flyTo = function(targetCFrame, speed, keepGoing)
-    local character = LocalPlayer.Character
-    if not character or not character:FindFirstChild("HumanoidRootPart") then return end
-    local hrp = character.HumanoidRootPart
-    local spd = speed or flySpeed or 190
-    local distance = (hrp.Position - targetCFrame.Position).Magnitude
-
-    cancelFarmTween()
-    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
-
-    if distance > 10 then
-        local duration = distance / spd
-        local tw = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = targetCFrame})
-        currentRaidTween = tw
-        tw:Play()
-        local t0 = tick()
-        local waitAllowance = tw.__MHPortalRouted and 30 or 1.5
-        while tw.PlaybackState == Enum.PlaybackState.Playing and tick() - t0 < duration + waitAllowance do
-            if keepGoing and not keepGoing() then break end
-            task.wait()
-        end
-        if currentRaidTween == tw then currentRaidTween = nil end
-        if tw.PlaybackState == Enum.PlaybackState.Playing then tw:Cancel() end
-    else
-        hrp.CFrame = targetCFrame
-    end
-end
-
--- ANTI-AFK
-LocalPlayer.Idled:Connect(function()
-    if autoAfkEnabled and okVU and VirtualUser then
-        VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-        task.wait(1)
-        VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-    end
-end)
-
--- =========================================================
--- ĐIỀU PHỐI CỔNG (Sea 2 Thuyền Ma) - dùng chung cho Raid
--- =========================================================
-Q = { QUEST_DEBUG = false }
-
-function Q.qlog(...)
-    if Q.QUEST_DEBUG then print("[Q]", ...) end
-end
-
-Q.CURSED_SHIP_CONFIRM_SECONDS = 0.55
-Q.CursedShipTargetSideStates = Q.CursedShipTargetSideStates or {}
-
-function Q.isCursedShipPosition(pos)
-    return pos ~= nil
-        and pos.X >= 500 and pos.X <= 1700
-        and pos.Z >= 32200 and pos.Z <= 34100
-end
-
-function Q.getStableCursedShipTargetSide(pos, sourceKey, forceInside)
-    local rawInside = forceInside == true or Q.isCursedShipPosition(pos)
-    local key = tostring(sourceKey or "default")
-    local now = tick()
-    local states = Q.CursedShipTargetSideStates
-    local state = states[key]
-    if not state then
-        state = {stable = nil, candidate = rawInside, candidateSince = now}
-        states[key] = state
-        return rawInside, true
-    end
-    if state.stable == nil then
-        if rawInside ~= state.candidate then
-            state.candidate = rawInside
-            state.candidateSince = now
-        end
-        if now - (state.candidateSince or now) >= Q.CURSED_SHIP_CONFIRM_SECONDS then
-            state.stable = rawInside
-            return state.stable, false
-        end
-        return rawInside, true
-    end
-    if rawInside == state.stable then
-        state.candidate = rawInside
-        state.candidateSince = now
-        return state.stable, false
-    end
-    if state.candidate ~= rawInside then
-        state.candidate = rawInside
-        state.candidateSince = now
-    end
-    if now - (state.candidateSince or now) >= Q.CURSED_SHIP_CONFIRM_SECONDS then
-        state.stable = rawInside
-        return state.stable, false
-    end
-    return state.stable, true
-end
-
--- =========================================================
--- SEA 3 PORTAL ROUTER (Castle on the Sea / Floating Turtle / Hydra Island)
--- =========================================================
-Q.ThirdSeaPortals = Q.ThirdSeaPortals or {}
-local TP3 = Q.ThirdSeaPortals
-TP3.cache = {}
-TP3.deniedUntil = {}
-TP3.status = "Idle"
-TP3.lastDenialScan = 0
-TP3.denialSeenUntil = 0
-
-TP3.hubs = {
-    ["Castle on the Sea"] = {
-        center = Vector3.new(-5017.4, 314.8, -2823.0),
-        portal = Vector3.new(-5092.0, 315.0, -3130.0),
-        radius = 1450,
-    },
-    ["Floating Turtle"] = {
-        center = Vector3.new(-13274.5, 531.8, -7579.2),
-        portal = Vector3.new(-12471.2, 374.9, -7551.7),
-        radius = 1,
-    },
-    ["Hydra Island"] = {
-        center = Vector3.new(5228.9, 603.9, 345.0),
-        portal = Vector3.new(5756.0, 610.0, -282.0),
-        radius = 1,
-    },
-}
-
-function TP3.lower(v) return string.lower(tostring(v or "")) end
-
-function TP3.distXZ(a, b)
-    local dx, dz = a.X - b.X, a.Z - b.Z
-    return math.sqrt(dx * dx + dz * dz)
-end
-
-function TP3.classify(pos)
-    if not World3 or not pos then return nil end
-    if pos.X >= -6800 and pos.X <= -3900 and pos.Z >= -4750 and pos.Z <= -1650 then
-        return "Castle on the Sea"
-    end
-    if pos.X >= -16000 and pos.X <= -9800 and pos.Z >= -11500 and pos.Z <= -4800 then
-        return "Floating Turtle"
-    end
-    if pos.X >= 3500 and pos.X <= 7800 and pos.Z >= -2200 and pos.Z <= 2500 then
-        return "Hydra Island"
-    end
-    return nil
-end
-
-function TP3.valueIsTrue(value)
-    if value == true or value == 1 then return true end
-    if type(value) == "string" then
-        local s = TP3.lower(value)
-        return s == "true" or s == "yes" or s == "1" or s == "unlocked" or s == "defeated"
-    end
-    return false
-end
-
-function TP3.readUnlockFlag()
-    if _G.MinhHubThirdSeaPortalsUnlocked ~= nil then
-        return _G.MinhHubThirdSeaPortalsUnlocked == true
-    end
-    local roots = {LocalPlayer}
-    local data = LocalPlayer:FindFirstChild("Data")
-    if data then roots[#roots + 1] = data end
-    local positive, negative = false, false
-    local function inspect(name, value)
-        local n = TP3.lower(name):gsub("[^%w]", "")
-        local relevant = (string.find(n, "ripindra", 1, true) ~= nil and
-                (string.find(n, "defeat", 1, true) ~= nil or string.find(n, "kill", 1, true) ~= nil or string.find(n, "portal", 1, true) ~= nil))
-            or string.find(n, "thirdseaportalunlocked", 1, true) ~= nil
-            or string.find(n, "hydraportalunlocked", 1, true) ~= nil
-            or string.find(n, "mansionportalunlocked", 1, true) ~= nil
-        if not relevant then return end
-        if TP3.valueIsTrue(value) then positive = true else negative = true end
-    end
-    for _, root in ipairs(roots) do
-        local okA, attrs = pcall(function() return root:GetAttributes() end)
-        if okA and type(attrs) == "table" then
-            for name, value in pairs(attrs) do inspect(name, value) end
-        end
-        local okD, desc = pcall(function() return root:GetDescendants() end)
-        if okD then
-            for _, obj in ipairs(desc) do
-                if obj:IsA("BoolValue") or obj:IsA("IntValue") or obj:IsA("NumberValue") or obj:IsA("StringValue") then
-                    inspect(obj.Name, obj.Value)
-                end
-            end
-        end
-    end
-    if positive then return true end
-    if negative then return false end
-    return nil
-end
-
-function TP3.noticeDenied()
-    local now = tick()
-    if now < (TP3.denialSeenUntil or 0) then return true end
-    if now - (TP3.lastDenialScan or 0) < 2.5 then return false end
-    TP3.lastDenialScan = now
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
-    if not pg then return false end
-    local ok, descendants = pcall(function() return pg:GetDescendants() end)
-    if not ok then return false end
-    local scanned = 0
-    for _, obj in ipairs(descendants) do
-        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-            scanned = scanned + 1
-            if scanned > 1400 then break end
-            local t = TP3.lower(obj.Text)
-            if string.find(t, "cannot access this portal yet", 1, true)
-                or string.find(t, "you must defeat rip_indra", 1, true)
-                or string.find(t, "defeat rip indra to use", 1, true) then
-                TP3.denialSeenUntil = now + 45
-                TP3.status = "Portal khóa: yêu cầu hạ rip_indra trước"
-                _G.MinhHubThirdSeaPortalStatus = TP3.status
-                return true
-            end
-        end
-    end
-    return false
-end
-
-function TP3.portalPosition(obj)
-    local ok, pos = pcall(function()
-        if obj:IsA("BasePart") then return obj.Position end
-        if obj:IsA("Model") then return obj:GetPivot().Position end
-        if obj:IsA("Folder") then
-            local part = obj:FindFirstChildWhichIsA("BasePart", true)
-            return part and part.Position or nil
-        end
-        return nil
-    end)
-    return ok and pos or nil
-end
-
-function TP3.isExplicitlyLocked(obj)
-    local function checkAttributes(inst)
-        local ok, attrs = pcall(function() return inst:GetAttributes() end)
-        if not ok or type(attrs) ~= "table" then return false end
-        for key, value in pairs(attrs) do
-            local k = TP3.lower(key):gsub("[^%w]", "")
-            if (k == "locked" or k == "islocked" or k == "disabled" or k == "isdisabled") and value == true then return true end
-            if (k == "open" or k == "isopen" or k == "unlocked" or k == "isenabled" or k == "active") and value == false then return true end
-            if (k == "state" or k == "status") and type(value) == "string" then
-                local v = TP3.lower(value)
-                if string.find(v, "locked", 1, true) or string.find(v, "closed", 1, true) or string.find(v, "disabled", 1, true) then return true end
-            end
-        end
-        return false
-    end
-    local node, depth = obj, 0
-    while node and depth < 5 do
-        if checkAttributes(node) then return true end
-        local nm = TP3.lower(node.Name)
-        if string.find(nm, "lockedportal", 1, true) or string.find(nm, "closedportal", 1, true) or string.find(nm, "disabledportal", 1, true) then
-            return true
-        end
-        if node:IsA("BoolValue") then
-            if (nm == "locked" or nm == "islocked" or nm == "disabled" or nm == "isdisabled") and node.Value == true then return true end
-            if (nm == "open" or nm == "isopen" or nm == "unlocked" or nm == "isenabled" or nm == "active") and node.Value == false then return true end
-        elseif node:IsA("StringValue") and (nm == "state" or nm == "status") then
-            local v = TP3.lower(node.Value)
-            if string.find(v, "locked", 1, true) or string.find(v, "closed", 1, true) or string.find(v, "disabled", 1, true) then return true end
-        end
-        node = node.Parent
-        depth = depth + 1
-    end
-    return false
-end
-
-function TP3.looksActive(obj, trigger)
-    if not obj or not obj.Parent or TP3.isExplicitlyLocked(obj) then return false end
-    local activeFx, touchPart, visiblePart = false, false, false
-    local function inspect(inst)
-        if inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
-            or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight") then
-            if inst.Enabled then activeFx = true end
-        elseif inst:IsA("BasePart") then
-            if inst.CanTouch then touchPart = true end
-            if inst.Transparency < 0.99 or inst.Material == Enum.Material.Neon or inst.Material == Enum.Material.ForceField then
-                visiblePart = true
-            end
-        end
-    end
-    inspect(obj)
-    local ok, desc = pcall(function() return obj:GetDescendants() end)
-    if ok then for _, inst in ipairs(desc) do inspect(inst) end end
-    if trigger and trigger.Parent and trigger.CanTouch then touchPart = true end
-    return (visiblePart and touchPart) or activeFx
-end
-
-function TP3.metadata(obj)
-    local bits, node, depth = {}, obj, 0
-    while node and depth < 4 do
-        bits[#bits + 1] = tostring(node.Name)
-        local ok, attrs = pcall(function() return node:GetAttributes() end)
-        if ok and type(attrs) == "table" then
-            for k, v in pairs(attrs) do
-                if type(v) == "string" or type(v) == "boolean" then
-                    bits[#bits + 1] = tostring(k) .. " " .. tostring(v)
-                end
-            end
-        end
-        if node.Name == "Map" then break end
-        node, depth = node.Parent, depth + 1
-    end
-    return TP3.lower(table.concat(bits, " "))
-end
-
-function TP3.triggerPart(obj, pos)
-    if not obj or not pos then return nil end
-    if obj:IsA("BasePart") then return obj end
-    local best, bestScore
-    local ok, desc = pcall(function() return obj:GetDescendants() end)
-    if not ok then return nil end
-    for _, child in ipairs(desc) do
-        if child:IsA("BasePart") then
-            local dXZ = TP3.distXZ(child.Position, pos)
-            local dY = math.abs(child.Position.Y - pos.Y)
-            local widest = math.max(child.Size.X, child.Size.Z)
-            local thinnest = math.min(child.Size.X, child.Size.Z)
-            local isFlatPad = widest >= 4 and child.Size.Y <= math.max(3, thinnest * 0.45)
-            local score = dXZ * 2 + dY * 0.18
-                + (child.CanTouch and -24 or 22)
-                + (child.Transparency >= 1 and 18 or 0)
-                + (child.CanCollide and -3 or 0)
-            if isFlatPad then score = score - 65 end
-            if child.Size.Y > widest * 1.2 then score = score + 55 end
-            if dXZ <= 35 and (not bestScore or score < bestScore) then
-                best, bestScore = child, score
-            end
-        end
-    end
-    return best
-end
-
-function TP3.standPosition(portal)
-    if not portal or not portal.position then return nil end
-    local anchor = portal.position
-    local obj = portal.instance
-    local parts = {}
-    if obj and obj.Parent then
-        if obj:IsA("BasePart") then
-            parts[#parts + 1] = obj
-        else
-            local ok, desc = pcall(function() return obj:GetDescendants() end)
-            if ok then
-                for _, child in ipairs(desc) do
-                    if child:IsA("BasePart") then parts[#parts + 1] = child end
-                end
-            end
-        end
-    end
-    local best, bestScore
-    for _, part in ipairs(parts) do
-        local dXZ = TP3.distXZ(part.Position, anchor)
-        local widest = math.max(part.Size.X, part.Size.Z)
-        local thinnest = math.min(part.Size.X, part.Size.Z)
-        local flatPad = widest >= 4 and part.Size.Y <= math.max(3, thinnest * 0.45)
-        if flatPad and dXZ <= 28 and math.abs(part.Position.Y - anchor.Y) <= 120 then
-            local score = part.Position.Y + dXZ * 0.06 + (part.CanTouch and -1.0 or 0)
-            if not bestScore or score < bestScore then best, bestScore = part, score end
-        end
-    end
-    if best then
-        return Vector3.new(best.Position.X, best.Position.Y + best.Size.Y * 0.5 + 2.0, best.Position.Z)
-    end
-    local trigger = portal.trigger
-    if trigger and trigger.Parent then
-        local widest = math.max(trigger.Size.X, trigger.Size.Z)
-        if trigger.Size.Y >= 8 and trigger.Size.Y > widest * 1.2 then
-            return Vector3.new(trigger.Position.X, trigger.Position.Y - trigger.Size.Y * 0.5 + 2.0, trigger.Position.Z)
-        end
-    end
-    return Vector3.new(anchor.X, anchor.Y + 2.0, anchor.Z)
-end
-
-function TP3.collectPortals(islandName, forceRefresh)
-    local now = tick()
-    local cache = TP3.cache[islandName]
-    if not forceRefresh and cache and now - (cache.at or 0) < 2.0 then
-        local valid = true
-        for _, c in ipairs(cache.items) do
-            if not c.instance or not c.instance.Parent
-                or TP3.isExplicitlyLocked(c.instance)
-                or not TP3.looksActive(c.instance, c.trigger) then
-                valid = false
-                break
-            end
-        end
-        if valid then return cache.items end
-    end
-    local info = TP3.hubs[islandName]
-    if not info then return {} end
-    if TP3.noticeDenied() then
-        TP3.cache[islandName] = {at = now, items = {}}
-        return {}
-    end
-    if TP3.readUnlockFlag() == false then
-        TP3.status = "Portal chưa mở (chưa hạ rip_indra) — bay đường thường"
-        _G.MinhHubThirdSeaPortalStatus = TP3.status
-        TP3.cache[islandName] = {at = now, items = {}}
-        return {}
-    end
-    local map = workspace:FindFirstChild("Map")
-    if not map then return {} end
-    local found = {}
-    local ok, desc = pcall(function() return map:GetDescendants() end)
-    if not ok then return {} end
-    for _, obj in ipairs(desc) do
-        local allowedClass = obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder")
-        local nm = TP3.lower(obj.Name)
-        local namedPortal = string.find(nm, "portal", 1, true) ~= nil or string.find(nm, "teleport", 1, true) ~= nil
-        if allowedClass and namedPortal then
-            local pos = TP3.portalPosition(obj)
-            if pos and TP3.distXZ(pos, info.portal) <= (islandName == "Castle on the Sea" and 520 or 330)
-                and math.abs(pos.Y - info.portal.Y) <= 520 then
-                local trigger = TP3.triggerPart(obj, pos)
-                if TP3.looksActive(obj, trigger) then
-                    local existing
-                    for _, c in ipairs(found) do
-                        if (c.position - pos).Magnitude <= 12 then existing = c break end
-                    end
-                    if existing then
-                        existing.meta = existing.meta .. " " .. TP3.metadata(obj)
-                    else
-                        found[#found + 1] = {instance = obj, trigger = trigger, position = pos, meta = TP3.metadata(obj)}
-                    end
-                end
-            end
-        end
-    end
-    TP3.cache[islandName] = {at = now, items = found}
-    TP3.status = (#found == 0) and ("Chưa xác minh portal hoạt động tại " .. islandName)
-        or ("Đã quét thấy " .. #found .. " portal tại " .. islandName)
-    _G.MinhHubThirdSeaPortalStatus = TP3.status
-    return found
-end
-
-function TP3.pickCastlePortal(targetIsland)
-    local portals = TP3.collectPortals("Castle on the Sea", false)
-    if #portals == 0 then return nil end
-    local target = TP3.lower(targetIsland)
-    for _, p in ipairs(portals) do
-        if target == "hydra island" and string.find(p.meta, "hydra", 1, true) then return p end
-        if target == "floating turtle" and (string.find(p.meta, "mansion", 1, true)
-            or string.find(p.meta, "turtle", 1, true)) then return p end
-    end
-    if #portals < 3 then return nil end
-    table.sort(portals, function(a, b) return a.position.X < b.position.X end)
-    if target == "floating turtle" then return portals[2] end
-    if target == "hydra island" then return portals[#portals] end
-    return nil
-end
-
-function TP3.findEntry(fromIsland, targetIsland, forceRefresh)
-    if fromIsland == "Castle on the Sea" then
-        return TP3.pickCastlePortal(targetIsland)
-    end
-    if fromIsland ~= "Floating Turtle" and fromIsland ~= "Hydra Island" then return nil end
-    local items = TP3.collectPortals(fromIsland, forceRefresh == true)
-    if #items == 0 then return nil end
-    local best, bestScore
-    local anchor = TP3.hubs[fromIsland].portal
-    for _, item in ipairs(items) do
-        local score = TP3.distXZ(item.position, anchor)
-        if not bestScore or score < bestScore then best, bestScore = item, score end
-    end
-    return best
-end
-
-function TP3.buildRoute(fromIsland, targetIsland)
-    if not fromIsland or not targetIsland or fromIsland == targetIsland then return nil end
-    if fromIsland == "Castle on the Sea" then return {targetIsland} end
-    if targetIsland == "Castle on the Sea" then return {"Castle on the Sea"} end
-    return {"Castle on the Sea", targetIsland}
-end
-
-function TP3.makePlan(fromPos, targetPos)
-    if not World3 or _G.__MHThirdSeaPortalBypass then return nil end
-    local fromIsland = TP3.classify(fromPos)
-    local targetIsland = TP3.classify(targetPos)
-    if not fromIsland or not targetIsland or fromIsland == targetIsland then return nil end
-    local route = TP3.buildRoute(fromIsland, targetIsland)
-    if not route then return nil end
-    local entries = {}
-    local current = fromIsland
-    for index, nextIsland in ipairs(route) do
-        local edgeKey = current .. ">" .. nextIsland
-        local entry
-        if tick() >= (TP3.deniedUntil[edgeKey] or 0) then
-            entry = TP3.findEntry(current, nextIsland, false)
-        end
-        if index == 1 and not entry then
-            TP3.status = "Chưa xác minh cổng " .. current .. " → " .. nextIsland .. "; bay thường"
-            _G.MinhHubThirdSeaPortalStatus = TP3.status
-            return nil
-        end
-        entries[#entries + 1] = {from = current, target = nextIsland, portal = entry}
-        current = nextIsland
-    end
-    if current ~= targetIsland or #entries == 0 then return nil end
-    return {from = fromIsland, target = targetIsland, route = route, entries = entries}
-end
-
-function TP3.getRoot(fallback)
-    local char = LocalPlayer and LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if root and root.Parent then return root end
-    return fallback and fallback.Parent and fallback or nil
-end
-
-function TP3.moveRootTo(targetPos, speed, active)
-    local started = tick()
-    local root = TP3.getRoot(nil)
-    if not root then return false end
-    local spd = math.clamp(tonumber(speed) or 190, 70, 360)
-    while tick() - started < 85 do
-        if active and not active() then return false end
-        root = TP3.getRoot(root)
-        if not root then return false end
-        local delta = targetPos - root.Position
-        local dist = delta.Magnitude
-        if dist <= 3 then
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-            return true
-        end
-        local dt = math.min(RunService.Heartbeat:Wait(), 0.1)
-        if active and not active() then return false end
-        root = TP3.getRoot(root)
-        if not root then return false end
-        delta = targetPos - root.Position
-        dist = delta.Magnitude
-        if dist <= 3 then return true end
-        local step = math.min(dist, spd * dt)
-        local nextPos = root.Position + delta.Unit * step
-        local flat = Vector3.new(delta.X, 0, delta.Z)
-        local look = flat.Magnitude > 0.05 and (nextPos + flat.Unit) or (nextPos + root.CFrame.LookVector)
-        root.CFrame = CFrame.new(nextPos, look)
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
-        local character = root.Parent
-        if character then
-            for _, part in ipairs(character:GetChildren()) do
-                if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
-            end
-        end
-    end
-    return false
-end
-
-function TP3.touchPortal(portal, standPos)
-    local root = TP3.getRoot(nil)
-    local part = portal and portal.trigger
-    if not root or not part or not part.Parent then return false end
-    local safePos = standPos or TP3.standPosition(portal)
-    if not safePos then return false end
-    root.CFrame = CFrame.new(safePos)
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-    if typeof(firetouchinterest) == "function" then
-        pcall(function() firetouchinterest(root, part, 0) end)
-        task.wait(0.12)
-        pcall(function() firetouchinterest(root, part, 1) end)
-    end
-    return true
-end
-
-function TP3.execute(initialRoot, goalCF, speed, active, plan)
-    if not plan or not goalCF or type(plan.entries) ~= "table" then return false end
-    for _, hop in ipairs(plan.entries) do
-        if active and not active() then return false end
-        local root = TP3.getRoot(initialRoot)
-        if not root then return false end
-        local here = TP3.classify(root.Position)
-        if here == hop.target then
-            -- đã tới đảo đích của chặng này
-        elseif here ~= hop.from then
-            TP3.status = "Vị trí đổi giữa hành trình; hủy tuyến portal"
-            _G.MinhHubThirdSeaPortalStatus = TP3.status
-            return false
-        else
-            local portal = hop.portal
-            local usable = portal and portal.instance and portal.instance.Parent
-                and not TP3.isExplicitlyLocked(portal.instance)
-                and TP3.looksActive(portal.instance, portal.trigger)
-            if not usable then portal = TP3.findEntry(hop.from, hop.target, true) end
-            if not portal then
-                TP3.status = "Không thấy cổng " .. hop.from .. " → " .. hop.target .. "; bay thường"
-                _G.MinhHubThirdSeaPortalStatus = TP3.status
-                if hop.from == plan.from then return false end
-                return TP3.moveRootTo(goalCF.Position, speed, active)
-            end
-            TP3.status = "Đang vào " .. hop.from .. " → " .. hop.target
-            _G.MinhHubThirdSeaPortalStatus = TP3.status
-            local standPos = TP3.standPosition(portal)
-            if not standPos then return false end
-            if not TP3.moveRootTo(standPos, speed, active) then return false end
-            if active and not active() then return false end
-            if not TP3.touchPortal(portal, standPos) then return false end
-
-            local deadline = tick() + 15
-            local arrivedIsland
-            local retouches, lastTouchAt = 0, tick()
-            while tick() < deadline do
-                if active and not active() then return false end
-                local r = TP3.getRoot(initialRoot)
-                if not r then return false end
-                local nowIsland = TP3.classify(r.Position)
-                if nowIsland == hop.from and retouches < 4 and tick() - lastTouchAt >= 2 then
-                    retouches = retouches + 1
-                    lastTouchAt = tick()
-                    pcall(TP3.touchPortal, portal, standPos)
-                end
-                if nowIsland == hop.target then arrivedIsland = nowIsland break end
-                if nowIsland and nowIsland ~= hop.from and nowIsland ~= hop.target then break end
-                task.wait(0.12)
-            end
-            if arrivedIsland ~= hop.target then
-                TP3.deniedUntil[hop.from .. ">" .. hop.target] = tick() + 30
-                TP3.status = "Portal không xác nhận chuyển đảo; thử lại sau"
-                _G.MinhHubThirdSeaPortalStatus = TP3.status
-                TP3.cache = {}
-                return false
-            end
-            TP3.cache = {}
-            TP3.status = "Đã qua portal: " .. hop.target
-            _G.MinhHubThirdSeaPortalStatus = TP3.status
-        end
-    end
-    if active and not active() then return false end
-    local finalRoot = TP3.getRoot(initialRoot)
-    if not finalRoot then return false end
-    if TP3.classify(finalRoot.Position) ~= plan.target then return false end
-    local reached = TP3.moveRootTo(goalCF.Position, speed, active)
-    finalRoot = TP3.getRoot(initialRoot)
-    if reached and finalRoot then
-        finalRoot.CFrame = goalCF
-        finalRoot.AssemblyLinearVelocity = Vector3.zero
-        finalRoot.AssemblyAngularVelocity = Vector3.zero
-    end
-    return reached
-end
-
--- =========================================================
--- SEA 2: TRANSIT THUYỀN MA (dùng chung cho Raid)
--- =========================================================
-function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
-    if not hrp or not pos then return false end
-    if not World2 then return false end
-
-    local shipEntrance = Vector3.new(923.21252441406, 126.9760055542, 32852.83203125)
-    local graveyardExitRemote = Vector3.new(-6508.5581054688, 5000.034996032715, -132.83953857422)
-    local graveyardExitAnchor = Vector3.new(-6500.94, 87.60, -123.19)
-    local shipExitAnchor = Vector3.new(922.90, 128.40, 32841.96)
-
-    local forceShipTarget = string.find(string.lower(tostring(targetName or "")), "cursed captain", 1, true) ~= nil
-    local targetInShip, targetSidePending = Q.getStableCursedShipTargetSide(pos, sourceKey, forceShipTarget)
-    local playerInShip = Q.isCursedShipPosition(hrp.Position)
-    Q.CursedShipTransit = Q.CursedShipTransit or {phase = "idle", direction = nil, nextAttemptAt = 0, attempts = 0}
-    local transit = Q.CursedShipTransit
-
-    if targetSidePending then
-        transit.phase = "confirming-target-side"
-        return true
-    end
-    if targetInShip == playerInShip then
-        transit.phase = playerInShip and "inside" or "outside"
-        transit.direction = nil
-        transit.nextAttemptAt = 0
-        transit.attempts = 0
-        return false
-    end
-
-    local direction = targetInShip and "enter" or "exit"
-    local now = tick()
-    if now < (transit.nextAttemptAt or 0) then return true end
-    if transit.direction ~= direction then
-        transit.direction = direction
-        transit.attempts = 0
-    end
-    transit.phase = direction == "enter" and "entering" or "exiting"
-    transit.nextAttemptAt = now + 5
-
-    local commF = getCommF()
-    if not commF then
-        transit.nextAttemptAt = now + 1.5
-        return true
-    end
-
-    if direction == "enter" then
-        local liveRoot = getPlayerRoot()
-        if not liveRoot then transit.nextAttemptAt = tick() + 1 return true end
-        if (liveRoot.Position - graveyardExitAnchor).Magnitude > 85 then
-            transit.phase = "flying-to-graveyard-gate"
-            local okFly = pcall(function()
-                flyTo(CFrame.new(graveyardExitAnchor + Vector3.new(0, 5, 0)), math.max(flySpeed, 220), function()
-                    return getPlayerRoot() ~= nil
-                end)
-            end)
-            local afterRoot = getPlayerRoot()
-            if not okFly or not afterRoot or (afterRoot.Position - graveyardExitAnchor).Magnitude > 130 then
-                transit.attempts = (transit.attempts or 0) + 1
-                transit.nextAttemptAt = tick() + 1.5
-                return true
-            end
-            task.wait(0.35)
-        end
-    else
-        local liveRoot = getPlayerRoot()
-        if not liveRoot then transit.nextAttemptAt = tick() + 1 return true end
-        if (liveRoot.Position - shipExitAnchor).Magnitude > 25 then
-            transit.phase = "flying-to-ship-exit"
-            local okFly = pcall(function()
-                flyTo(CFrame.new(shipExitAnchor), math.max(flySpeed, 220), function()
-                    return getPlayerRoot() ~= nil
-                end)
-            end)
-            local afterRoot = getPlayerRoot()
-            if not okFly or not afterRoot or (afterRoot.Position - shipExitAnchor).Magnitude > 40 then
-                transit.attempts = (transit.attempts or 0) + 1
-                transit.nextAttemptAt = tick() + 1.5
-                return true
-            end
-            task.wait(0.35)
-        end
-    end
-
-    local requestedEntrance = targetInShip and shipEntrance or graveyardExitRemote
-    local okEntrance = pcall(function()
-        commF:InvokeServer("requestEntrance", requestedEntrance)
-    end)
-    if not okEntrance then
-        transit.attempts = (transit.attempts or 0) + 1
-        transit.nextAttemptAt = tick() + math.min(6, 1.5 + transit.attempts * 1.25)
-        return true
-    end
-
-    local reached = false
-    for _ = 1, 10 do
-        task.wait(0.15)
-        local r = getPlayerRoot()
-        if r and Q.isCursedShipPosition(r.Position) == targetInShip then reached = true break end
-    end
-    if reached then
-        transit.phase = targetInShip and "inside" or "outside"
-        transit.direction = nil
-        transit.attempts = 0
-        transit.nextAttemptAt = tick() + 0.75
-    else
-        transit.attempts = (transit.attempts or 0) + 1
-        transit.phase = "retry-" .. direction
-        transit.nextAttemptAt = tick() + math.min(6, 1.5 + transit.attempts * 1.25)
-    end
-    return true
-end
-
--- =========================================================
--- VŨ KHÍ
--- =========================================================
-local function isMatchingWeaponType(tool, targetType)
-    if not tool or not tool:IsA("Tool") then return false end
-    local target = string.lower(tostring(targetType or "Melee"))
-    local name = string.lower(tool.Name)
-    local tip = ""
-    pcall(function() tip = string.lower(tostring(tool.ToolTip or "")) end)
-    local attr = tool:GetAttribute("ToolTipType") or tool:GetAttribute("Type")
-    if attr ~= nil then tip = string.lower(tostring(attr)) end
-    local value = tool:FindFirstChild("ToolTipType")
-    if value and value:IsA("StringValue") then tip = string.lower(value.Value) end
-
-    if target == "melee" then
-        if tip == "melee" then return true end
-        local keys = {"combat", "black leg", "electro", "fishman karate", "dragon claw", "superhuman", "death step", "sharkman karate", "electric claw", "dragon talon", "godhuman", "sanguine art"}
-        for _, key in ipairs(keys) do if string.find(name, key, 1, true) then return true end end
-        return false
-    elseif target == "sword" then
-        if tip == "sword" then return true end
-        local keys = {"katana", "saber", "cutlass", "sword", "yoru", "pole", "pipe", "trident", "scythe", "dagger", "bisento", "soul cane", "fox lamp", "cursed dual", "true triple", "hallow", "warden", "tushita", "yama", "shisui", "spikey trident", "dark blade"}
-        for _, key in ipairs(keys) do if string.find(name, key, 1, true) then return true end end
-        return false
-    elseif target == "blox fruit" or target == "fruit" then
-        if tip == "blox fruit" or tip == "fruit" then return true end
-        if tool:FindFirstChild("Fruit") ~= nil or tool:GetAttribute("Fruit") ~= nil or tool:GetAttribute("OriginalName") ~= nil then return true end
-        if tip ~= "" and tip ~= "blox fruit" then return false end
-        if string.find(name, "%-") or string.find(name, "fruit", 1, true) then return true end
-        return false
-    elseif target == "gun" then
-        if tip == "gun" then return true end
-        if tool:FindFirstChild("RemoteFunctionShoot") or tool:FindFirstChild("RemoteEventShootGun") then return true end
-        if tip ~= "" then return false end
-        local keys = {"flintlock", "musket", "slingshot", "bazooka", "cannon", "rifle", "blaster", "kabucha", "dragonstorm", "guitar", "bow", "acidum", "hellfire", "revolver", "pistol"}
-        for _, key in ipairs(keys) do if string.find(name, key, 1, true) then return true end end
-        return false
-    end
-    return false
-end
-
-equipSelectedWeapon = function(weaponName)
-    local targetW = tostring(weaponName or selectedWeapon or "Melee")
-    if targetW ~= "Melee" and targetW ~= "Sword" and targetW ~= "Blox Fruit" and targetW ~= "Gun" then targetW = "Melee" end
-    selectedWeapon, _G.SelectWeapon = targetW, targetW
-
-    local character = LocalPlayer.Character
-    local backpack = LocalPlayer:FindFirstChild("Backpack")
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not character or not backpack or not humanoid or humanoid.Health <= 0 then return false end
-
-    local currentTool = character:FindFirstChildOfClass("Tool")
-    if currentTool and isMatchingWeaponType(currentTool, targetW) then return true end
-
-    for _, tool in ipairs(backpack:GetChildren()) do
-        if tool:IsA("Tool") and isMatchingWeaponType(tool, targetW) then
-            pcall(function() humanoid:EquipTool(tool) end)
-            task.wait(0.1)
-            if character:FindFirstChildOfClass("Tool") == tool then return true end
-            pcall(function() tool.Parent = character end)
-            task.wait(0.1)
-            if character:FindFirstChildOfClass("Tool") == tool then return true end
-        end
-    end
-    return false
-end
-_G.EquipWeapon = equipSelectedWeapon
-
--- =========================================================
--- RAID
--- =========================================================
-do
--- =========================================================
--- RAID MODULE v3 (viết lại): Mua chip -> Start -> Farm -> Kill Aura
--- Giữ nguyên tên biến/hàm mà phần còn lại của script đang dùng.
--- Nguyên tắc: mỗi giai đoạn có điều kiện vào/ra rõ ràng, có cooldown tăng dần
--- khi thất bại, có session token để hủy sạch, không bao giờ mua/start khi đang ở trong Raid.
+-- RAID MODULE v3: Mua chip -> Start -> Farm -> Kill Aura
 -- =========================================================
 local RAID_CHIP_SERVER_NAMES = {
     ["Flame"]   = {"Flame"},
@@ -17319,7 +15429,7 @@ RAID_FIXED = {
     arrivalDistance = 7,
     detectorWaitTimeout = 12,
     clickRetries = 2,
-    lockHeight = 22,
+    lockHeight = 20,
     session = 0,
     running = false,
     starting = false,
@@ -17368,7 +15478,8 @@ RAID_FIXED = {
 _G.MHRaidFixed = RAID_FIXED
 
 function RAID_FIXED.height()
-    return math.clamp(tonumber(RAID_FIXED.lockHeight) or 22, 0, 100)
+    -- Raid / Law cũng dùng khoảng cách farm chung trong tab Config.
+    return FA.hoverH()
 end
 
 raidFarmEnabled = function() return (autoRaidEnabled or _G.Dungeon) and true or false end
@@ -17388,7 +15499,7 @@ function setRaidNoclip(state)
     RAID_FIXED.noclipEnabled = state == true
     if state then
         if RAID_FIXED.noclipConnection then return end
-        RAID_FIXED.noclipConnection = RunService.Stepped:Connect(function()
+        RAID_FIXED.noclipConnection = bindGen(RunService.Stepped, function()
             if not RAID_FIXED.noclipEnabled then return end
             local character = LocalPlayer.Character
             if not character then return end
@@ -17431,7 +15542,7 @@ function setRaidHold(cf)
     RAID_FIXED.holdCF = cf
     if cf then
         if RAID_FIXED.holdConnection then return end
-        RAID_FIXED.holdConnection = RunService.Heartbeat:Connect(function()
+        RAID_FIXED.holdConnection = bindGen(RunService.Heartbeat, function()
             local c = RAID_FIXED.holdCF
             local hrp = getPlayerRoot()
             if c and hrp then
@@ -17550,6 +15661,64 @@ local function getIslandPos(index)
         if it.index == index then return it.pos end
     end
     return nil
+end
+
+-- Sàn đảo Raid: raycast xuống (bỏ qua nước / nhân vật / quái / vật không va chạm)
+-- để không bao giờ đứng hoặc bay thấp hơn mặt đảo (tránh lao xuống biển).
+local islandFloorCache = {}
+local function getIslandFloorY(index)
+    local pos = getIslandPos(index)
+    if not pos then return nil, nil end
+    local c = islandFloorCache[index]
+    if c and c.pos == pos and tick() - c.at < 15 then return c.floor, c.top end
+    local top = pos.Y
+    pcall(function()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true
+        params.RespectCanCollide = true
+        local ex = {}
+        if LocalPlayer.Character then ex[#ex + 1] = LocalPlayer.Character end
+        local ef = workspace:FindFirstChild("Enemies")
+        if ef then ex[#ex + 1] = ef end
+        params.FilterDescendantsInstances = ex
+        local res = workspace:Raycast(pos + Vector3.new(0, 250, 0), Vector3.new(0, -1500, 0), params)
+        if res then top = res.Position.Y end
+    end)
+    local floor = math.min(pos.Y, top)
+    islandFloorCache[index] = {pos = pos, at = tick(), floor = floor, top = top}
+    return floor, top
+end
+
+-- Sàn của đảo Raid gần nhất theo mặt phẳng ngang (nil nếu ở quá xa mọi đảo).
+local function raidFloorAt(pos)
+    local bestD, bestIdx = math.huge, nil
+    for _, it in ipairs(getRealIslands()) do
+        local dx, dz = pos.X - it.pos.X, pos.Z - it.pos.Z
+        local d = math.sqrt(dx * dx + dz * dz)
+        if d < bestD then bestD, bestIdx = d, it.index end
+    end
+    if bestIdx and bestD <= 1600 then
+        local floor = getIslandFloorY(bestIdx)
+        if floor then return floor, bestIdx end
+    end
+    return nil, nil
+end
+
+-- Nâng vị trí lên ít nhất `clearance` studs trên sàn đảo.
+local function raidClampAbove(pos, clearance)
+    local floor = raidFloorAt(pos)
+    local need = (clearance or 8)
+    if floor and pos.Y < floor + need then
+        return Vector3.new(pos.X, floor + need, pos.Z), true
+    end
+    return pos, false
+end
+
+-- Quái đã rơi xuống nước / hư không (thấp hơn sàn đảo > 20 studs) thì bỏ qua, không đuổi theo.
+local function raidMobSunk(pos)
+    local floor = raidFloorAt(pos)
+    return floor ~= nil and pos.Y < floor - 20
 end
 
 -- Khoảng cách NGANG (X/Z) tới đảo Raid gần nhất.
@@ -18131,7 +16300,7 @@ local function getRaidEnemy(islandIdx)
     for _, enemy in ipairs(enemiesFolder:GetChildren()) do
         local eh = enemy:FindFirstChild("HumanoidRootPart")
         local hum = enemy:FindFirstChildOfClass("Humanoid")
-        if eh and hum and hum.Health > 0 then
+        if eh and hum and hum.Health > 0 and not raidMobSunk(eh.Position) then
             local d = (eh.Position - hrp.Position).Magnitude
             if d < bestAnyDist then bestAnyDist, bestAny = d, enemy end
             local inArea = false
@@ -18173,7 +16342,7 @@ local function startRaidPositionLock(enemy)
     RAID_FIXED.lockEnemy = enemy
     setRaidHold(nil)
     if RAID_FIXED.lockConnection then return end
-    RAID_FIXED.lockConnection = RunService.Heartbeat:Connect(function()
+    RAID_FIXED.lockConnection = bindGen(RunService.Heartbeat, function()
         local locked = RAID_FIXED.lockEnemy
         if not raidFarmEnabled() or not locked or not locked.Parent then return end
         local eh = locked:FindFirstChild("HumanoidRootPart")
@@ -18184,7 +16353,8 @@ local function startRaidPositionLock(enemy)
         local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
         if hum then hum.AutoRotate = false end
         local head = locked:FindFirstChild("Head")
-        local pos = (head and head.Position or eh.Position) + Vector3.new(0, math.clamp(RAID_FIXED.height(), 4, 40), 0)
+        local pos = FA.farmPosition(head or eh, RAID_FIXED.height())
+        if selectedFarmType ~= "Below" then pos = raidClampAbove(pos, 8) end
         local _, yaw = eh.CFrame:ToOrientation()
         local newCF = CFrame.new(pos) * CFrame.fromOrientation(0, yaw, 0)
         if newCF.Position ~= newCF.Position then return end -- NaN guard
@@ -18210,7 +16380,7 @@ function RAID_FIXED.startAura()
     RAID_FIXED.killAuraActive = true
     if RAID_FIXED.auraConnection then return end
     local nextPulse = 0
-    RAID_FIXED.auraConnection = RunService.Heartbeat:Connect(function()
+    RAID_FIXED.auraConnection = bindGen(RunService.Heartbeat, function()
         if not RAID_FIXED.killAuraActive then return end
         local now = tick()
         if now < nextPulse then return end
@@ -18304,6 +16474,23 @@ local function farmRaidIslands()
     end
 
     while alive() do
+        do
+            local rootNow = getPlayerRoot()
+            if rootNow then
+                local fl, fidx = raidFloorAt(rootNow.Position)
+                if fl and rootNow.Position.Y < fl - 12 then
+                    local _, topY0 = getIslandFloorY(fidx)
+                    stopRaidPositionLock()
+                    setRaidHold(nil)
+                    cancelRaidFlight()
+                    rootNow.CFrame = CFrame.new(rootNow.Position.X, (topY0 or fl) + 20, rootNow.Position.Z)
+                    rootNow.AssemblyLinearVelocity = Vector3.zero
+                    rootNow.AssemblyAngularVelocity = Vector3.zero
+                    heldIsland = 0
+                    setStatus("Chống rơi: kéo nhân vật lên khỏi mặt nước")
+                end
+            end
+        end
         if tick() - lastEquip >= 0.6 then
             lastEquip = tick()
             pcall(equipSelectedWeapon)
@@ -18349,14 +16536,16 @@ local function farmRaidIslands()
 
             if auraOn and hrp then
                 stopRaidPositionLock()
-                local desired = CFrame.new(eh.Position + Vector3.new(0, RAID_FIXED.height(), 0))
+                local desiredPos = FA.farmPosition(eh, RAID_FIXED.height())
+                if selectedFarmType ~= "Below" then desiredPos = raidClampAbove(desiredPos, 10) end
+                local desired = CFrame.new(desiredPos)
                 local moved = RAID_FIXED.auraHoldCF
                     and (RAID_FIXED.auraHoldCF.Position - desired.Position).Magnitude > 80
                 -- Neo lại khi đổi đảo, chưa có neo, hoặc cụm quái đã dời quá xa neo cũ.
                 if RAID_FIXED.auraIsland ~= curIsland or not RAID_FIXED.auraHoldCF or moved then
                     RAID_FIXED.stopAura()
                     RAID_FIXED.auraIsland = curIsland
-                    RAID_FIXED.auraGroundY = eh.Position.Y
+                    RAID_FIXED.auraGroundY = math.max(eh.Position.Y, (raidFloorAt(eh.Position) or -math.huge) + 3)
                     RAID_FIXED.auraHoldCF = desired
                 end
                 local hold = RAID_FIXED.auraHoldCF
@@ -18371,7 +16560,8 @@ local function farmRaidIslands()
             elseif hrp then
                 RAID_FIXED.stopAura()
                 local head = enemy:FindFirstChild("Head")
-                local targetPos = (head and head.Position or eh.Position) + Vector3.new(0, RAID_FIXED.height(), 0)
+                local targetPos = FA.farmPosition(head or eh, RAID_FIXED.height())
+                if selectedFarmType ~= "Below" then targetPos = raidClampAbove(targetPos, 8) end
                 if (hrp.Position - targetPos).Magnitude > 55 then
                     stopRaidPositionLock()
                     setStatus("Bay tới quái Raid (đảo " .. tostring(curIsland) .. ")")
@@ -18428,7 +16618,10 @@ local function farmRaidIslands()
 
             local p = curIsland > 0 and getIslandPos(curIsland) or nil
             if p then
-                local dest = CFrame.new(p + Vector3.new(0, RAID_FIXED.height(), 0))
+                local _, topY = getIslandFloorY(curIsland)
+                local destPos = p + Vector3.new(0, RAID_FIXED.height(), 0)
+                if topY and destPos.Y < topY + 15 then destPos = Vector3.new(destPos.X, topY + 15, destPos.Z) end
+                local dest = CFrame.new(destPos)
                 if heldIsland ~= curIsland then
                     pcall(function() LocalPlayer:RequestStreamAroundAsync(p) end)
                     if raidFlyTo(dest, flySpeed, alive) then
@@ -18693,6 +16886,146 @@ _G.MHSpawn(function()
     end
 end)
 
+
+
+-- =========================================================
+-- GOM QUÁI KHI FARM THƯỜNG (Auto Level / Boss / Material)
+-- Raid có bộ gom riêng bên trong module nên vòng này tự nhường khi Raid đang farm.
+-- =========================================================
+local bringMobsEnabled = true
+local maxBringCount    = 6
+_G.MHBring = {
+    isOn = function() return bringMobsEnabled end,
+    setOn = function(v) bringMobsEnabled = v == true end,
+}
+
+_G.MHSpawn(function()
+    while task.wait(0.1) do
+        pcall(function()
+            if not bringMobsEnabled then return end
+            if not (autoFarmEnabled or autoFarmMaterialEnabled) then return end
+            if RAID_FIXED and (RAID_FIXED.running or RAID_FIXED.killAuraActive) then return end
+            if _G.AutoLawRaid then return end
+            local task0 = Q.SmartController and Q.SmartController.resolveSmartTask and Q.SmartController.resolveSmartTask()
+            if task0 ~= "farm" and task0 ~= "material" then return end
+
+            local target = targetEnemy
+            if typeof(target) ~= "Instance" or not target.Parent then return end
+            local thum = target:FindFirstChildOfClass("Humanoid")
+            local troot = target:FindFirstChild("HumanoidRootPart")
+            if not thum or not troot or thum.Health <= 0 then return end
+
+            bringMobsStable(troot.Position, 320, math.clamp(maxBringCount, 1, BRING_MAX_TARGETS), function(mob)
+                return mob ~= target
+            end)
+        end)
+    end
+end)
+
+-- Cho điều phối tác vụ biết Raid / Law Raid đang cần quyền điều khiển nhân vật.
+_G.MHRaidBusy = function()
+    local R = RAID_FIXED
+    if not R then return false end
+    if _G.AutoLawRaid then return true end
+    if not (raidFarmEnabled() or raidStartEnabled() or raidBuyEnabled()) then return false end
+    if R.running or R.starting or R.buying or R.actionBusy or R.farmWorkerActive or R.flying then return true end
+    if (tonumber(R._startVerifyUntil) or 0) > tick() then return true end
+    if raidFarmEnabled() and R.wasActive and not R.completed and not R.awaitingExit then return true end
+    return false
+end
+
+-- =========================================================
+-- THÀNH PHẦN GIAO DIỆN (cùng phong cách menu hiện có)
+-- =========================================================
+local function mkSection(page, text, order)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 20)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = BANANA_YELLOW
+    lbl.TextSize = 12
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.LayoutOrder = order
+    lbl.Parent = page
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 4)
+    pad.Parent = lbl
+    return lbl
+end
+
+local function mkStatusCard(page, order, getText)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 40)
+    card.BackgroundColor3 = BANANA_CARD
+    card.LayoutOrder = order
+    card.Parent = page
+    addCorner(card, 8)
+    addStroke(card, BANANA_CARD_BORDER, 1)
+    local txt = Instance.new("TextLabel")
+    txt.Size = UDim2.new(1, -24, 1, 0)
+    txt.Position = UDim2.new(0, 12, 0, 0)
+    txt.BackgroundTransparency = 1
+    txt.TextColor3 = Color3.fromRGB(255, 215, 0)
+    txt.TextSize = 11
+    txt.Font = Enum.Font.GothamMedium
+    txt.TextWrapped = true
+    txt.TextXAlignment = Enum.TextXAlignment.Left
+    txt.Parent = card
+    _G.MHSpawn(function()
+        while txt.Parent do
+            local ok, s = pcall(getText)
+            txt.Text = ok and tostring(s) or "..."
+            task.wait(0.5)
+        end
+    end)
+    return card
+end
+
+local function mkChipGrid(page, items, order, current, onPick)
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, 0, 0, 0)
+    f.AutomaticSize = Enum.AutomaticSize.Y
+    f.BackgroundColor3 = BANANA_CARD
+    f.LayoutOrder = order
+    f.Parent = page
+    addCorner(f, 8)
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 8), UDim.new(0, 8)
+    pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 8), UDim.new(0, 8)
+    pad.Parent = f
+    local grid = Instance.new("UIGridLayout")
+    grid.CellSize = UDim2.new(0, 82, 0, 26)
+    grid.CellPadding = UDim2.new(0, 5, 0, 5)
+    grid.SortOrder = Enum.SortOrder.LayoutOrder
+    grid.Parent = f
+
+    local btns = {}
+    local function refresh()
+        for name, b in pairs(btns) do
+            local sel = name == current
+            b.BackgroundColor3 = sel and BANANA_YELLOW or BANANA_SIDEBAR
+            b.TextColor3 = sel and Color3.fromRGB(20, 20, 24) or Color3.fromRGB(205, 205, 212)
+        end
+    end
+    for i, name in ipairs(items) do
+        local b = Instance.new("TextButton")
+        b.AutoButtonColor = false
+        b.Text = name
+        b.TextSize = 11
+        b.Font = Enum.Font.GothamMedium
+        b.LayoutOrder = i
+        b.Parent = f
+        addCorner(b, 6)
+        btns[name] = b
+        b.MouseButton1Click:Connect(function()
+            current = name
+            refresh()
+            onPick(name)
+        end)
+    end
+    refresh()
+    return f
 end
 
 -- AUTO LAW RAID (Sea 2)
@@ -18727,7 +17060,7 @@ end
         return summon and summon:FindFirstChildWhichIsA("ClickDetector", true)
     end
 
-    RunService.Heartbeat:Connect(function(dt)
+    bindGen(RunService.Heartbeat, function(dt)
         if not _G.AutoLawRaid then return end
         local hrp = getPlayerRoot()
         if not hrp then return end
@@ -18735,7 +17068,7 @@ end
         local m = LAW.hover
         if m and m.Parent then
             local mh = m:FindFirstChild("HumanoidRootPart")
-            if mh then goal = mh.Position + Vector3.new(0, RAID_FIXED.height(), 0) end
+            if mh then goal = FA.farmPosition(mh, RAID_FIXED.height()) end
         end
         goal = goal or LAW.goal
         if not goal then return end
@@ -18808,936 +17141,952 @@ end
 end)()
 
 -- =========================================================
--- FAST ATTACK
+-- TAB RAID (UI)
 -- =========================================================
-local RegisterAttack, RegisterHit, THit
-FA.crra = 0
+local raidPage = createTab("Raid", "R", false)
+pcall(function() tabs["Raid"].Button.LayoutOrder = 8 end)
 
-local function resolveCombatRemotes(force)
-    if not force and tick() - FA.crra < 2 then return end
-    FA.crra = tick()
-    RegisterAttack, RegisterHit, THit = nil, nil, nil
-    pcall(function()
-        local modules = ReplicatedStorage:FindFirstChild("Modules")
-        local net = modules and modules:FindFirstChild("Net")
-        if not net then return end
-        local function find(name)
-            return net:FindFirstChild(name) or net:FindFirstChild(name, true)
-        end
-        RegisterAttack = find("RE/RegisterAttack")
-        RegisterHit    = find("RE/RegisterHit")
-        THit           = find("RE/THit")
-    end)
-end
-resolveCombatRemotes(true)
-
-FA.cap, FA.capA = nil, nil
-FA._sending = false
-pcall(function()
-    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return end
-    local old
-    old = hookmetamethod(game, "__namecall", (newcclosure or function(f) return f end)(function(self, ...)
-        if not FA._sending and getnamecallmethod() == "FireServer" and typeof(self) == "Instance" then
-            local nm = self.Name
-            if nm == "RE/RegisterHit" then
-                local a = table.pack(...)
-                if typeof(a[1]) == "Instance" and type(a[2]) == "table" then FA.cap = a end
-            elseif nm == "RE/RegisterAttack" then
-                FA.capA = table.pack(...)
-            end
-        end
-        return old(self, ...)
-    end))
-end)
-
-local function mhSend(remote, packed)
-    FA._sending = true
-    local ok = pcall(function() remote:FireServer(table.unpack(packed, 1, packed.n)) end)
-    FA._sending = false
-    return ok
-end
-
-local function mhId()
-    return tostring(LocalPlayer.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
-end
-
-function FA.sendHit(validTargets, pairList)
-    if not RegisterHit then return false end
-    local first = validTargets[1].hrp
-    if RegisterAttack then mhSend(RegisterAttack, FA.capA or table.pack(0)) end
-    local out
-    if FA.cap then
-        out = table.pack(table.unpack(FA.cap, 1, FA.cap.n))
-        out[1] = first
-        out[2] = pairList
-    else
-        out = table.pack(first, pairList, {}, mhId())
-        if not FA._warnedCap then
-            FA._warnedCap = true
-            warn("[Minh Hub] Fast Attack: chưa học được định dạng đánh. Hãy đánh thường (M1) 1 lần, script sẽ tự học.")
-        end
-    end
-    return mhSend(RegisterHit, out)
-end
-
-local attackRadius = 90
-
-local function getAttackLimit()
-    if RAID_FIXED.killAuraActive then return RAID_FIXED.killAuraMaxTargets end
-    return math.clamp(math.floor(tonumber(maxAttackTargets) or 2), 1, 6)
-end
-
-FA._snap, FA._snapAt = {}, 0
-function FA.snapshot()
-    local now = os.clock()
-    if now - FA._snapAt < 0.05 then return FA._snap end
-    FA._snapAt = now
-    local out = {}
-    local ef = workspace:FindFirstChild("Enemies")
-    if ef then
-        for _, m in ipairs(ef:GetChildren()) do
-            if m:IsA("Model") then
-                local hum = m:FindFirstChildOfClass("Humanoid")
-                local h = m:FindFirstChild("HumanoidRootPart")
-                if hum and h and hum.Health > 0 then out[#out + 1] = {model = m, hrp = h, hum = hum} end
-            end
-        end
-    end
-    FA._snap = out
-    return out
-end
-
-function FA.getPlayerTargets(playerPos, limit)
-    local list = {}
-    if not FA.playerEnabled then return list end
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local c = plr.Character
-            local h = c and c:FindFirstChildOfClass("Humanoid")
-            local r = c and c:FindFirstChild("HumanoidRootPart")
-            if h and r and h.Health > 0 and not c:FindFirstChildOfClass("ForceField") then
-                local d = (r.Position - playerPos).Magnitude
-                if d <= attackRadius then list[#list + 1] = {model = c, hrp = r, dist = d, isPlayer = true} end
-            end
-        end
-    end
-    table.sort(list, function(a, b) return a.dist < b.dist end)
-    local out = {}
-    for i = 1, math.min(#list, limit) do out[i] = list[i] end
-    return out
-end
-
-local function getAliveAttackTargets(maxTargets)
-    local char = LocalPlayer.Character
-    local playerHrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not playerHrp then return {} end
-    local playerPos = playerHrp.Position
-    local anchorPos = playerPos
-    if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then
-        local tHrp = targetEnemy:FindFirstChild("HumanoidRootPart")
-        if tHrp then anchorPos = tHrp.Position end
-    end
-
-    local maxAttackDistance = RAID_FIXED.killAuraActive and RAID_FIXED.killAuraRadius or attackRadius
-    local candidates, seen = {}, {}
-    local function add(mob)
-        if typeof(mob) ~= "Instance" or not mob:IsA("Model") or seen[mob] then return end
-        seen[mob] = true
-        local hum = mob:FindFirstChildOfClass("Humanoid")
-        local mobHrp = mob:FindFirstChild("HumanoidRootPart")
-        if not hum or not mobHrp or hum.Health <= 0 then return end
-        if (mobHrp.Position - playerPos).Magnitude <= maxAttackDistance then
-            candidates[#candidates + 1] = {
-                model = mob, hrp = mobHrp,
-                dist = (mobHrp.Position - anchorPos).Magnitude,
-                priority = (mob == targetEnemy) and 0 or 1,
-            }
-        end
-    end
-    for _, e in ipairs(FA.snapshot()) do add(e.model) end
-    if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then add(targetEnemy) end
-
-    table.sort(candidates, function(a, b)
-        if a.priority ~= b.priority then return a.priority < b.priority end
-        return a.dist < b.dist
-    end)
-
-    local result = {}
-    local limit = math.min(getAttackLimit(), maxTargets or 20)
-    for _, item in ipairs(candidates) do
-        result[#result + 1] = item
-        if #result >= limit then break end
-    end
-    local remaining = math.max(0, limit - #result)
-    if remaining > 0 then
-        for _, p in ipairs(FA.getPlayerTargets(playerPos, math.min(FA.maxPlayers, remaining))) do
-            result[#result + 1] = p
-        end
-    end
-    return result
-end
-
-function FA.fruitM1(tool, hrp, targetPos)
-    if not tool then return false end
-    local r = tool:FindFirstChild("LeftClickRemote")
-    if not (r and r:IsA("RemoteEvent")) then return false end
-    local dir = Vector3.new(0, -1, 0)
-    if hrp and targetPos then
-        local d = targetPos - hrp.Position
-        local flat = Vector3.new(d.X, 0, d.Z)
-        if flat.Magnitude > 0.01 then dir = (Vector3.new(0, -1, 0) + flat.Unit * 0.15).Unit end
-    end
-    return pcall(function() r:FireServer(dir, 1) end)
-end
-
-local gunState = {busy = false, lastShot = 0, status = "Chưa bắn", maxChecks = 4, range = 170, bulletSpeed = 350}
-local gunRayParams = RaycastParams.new()
-gunRayParams.FilterType = Enum.RaycastFilterType.Exclude
-
-function FA.isGunTool(tool)
-    if not tool then return false end
-    local isGun = isMatchingWeaponType(tool, "Gun")
-    if not isGun and selectedWeapon == "Gun" then
-        isGun = not isMatchingWeaponType(tool, "Blox Fruit") or tool:FindFirstChild("RemoteFunctionShoot") ~= nil
-    end
-    return isGun
-end
-
-function FA.userOverHub()
-    local gui = _G.MinhHubMenuGui
-    if not gui or not gui.Parent then return false end
-    local main = gui:FindFirstChild("MainFrame")
-    return main ~= nil and main.Visible and gui.Enabled
-end
-
-local function gunAimPoint(mob, root, origin)
-    local head = mob:FindFirstChild("Head")
-    local aim = (head and head:IsA("BasePart") and head.Position) or (root.Position + Vector3.new(0, 1, 0))
-    local dist = (aim - origin).Magnitude
-    local vel = root.AssemblyLinearVelocity
-    return aim + Vector3.new(vel.X, 0, vel.Z) * math.clamp(dist / gunState.bulletSpeed, 0, 0.5)
-end
-
-local function gunClearShot(cam, aim, char, mob)
-    local origin = cam.CFrame.Position
-    gunRayParams.FilterDescendantsInstances = {char}
-    local hit = workspace:Raycast(origin, aim - origin, gunRayParams)
-    if not hit then return true end
-    if mob and hit.Instance:IsDescendantOf(mob) then return true end
-    local enemies = workspace:FindFirstChild("Enemies")
-    if enemies and hit.Instance:IsDescendantOf(enemies) then return true end
-    return (hit.Position - aim).Magnitude < 5
-end
-
-local function gunPickTarget(cam, origin, char, targets)
-    local cands, seen = {}, {}
-    local function add(model, root)
-        if not (model and root and root.Parent) or seen[model] then return end
-        local hum = model:FindFirstChildOfClass("Humanoid")
-        if not hum or hum.Health <= 0 then return end
-        local d = (root.Position - origin).Magnitude
-        if d > gunState.range then return end
-        seen[model] = true
-        cands[#cands + 1] = {model = model, root = root, key = d - ((model == targetEnemy) and 15 or 0)}
-    end
-    for _, t in ipairs(targets or {}) do add(t.model, t.hrp) end
-    if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then
-        add(targetEnemy, targetEnemy:FindFirstChild("HumanoidRootPart"))
-    end
-    table.sort(cands, function(a, b) return a.key < b.key end)
-    for i = 1, math.min(#cands, gunState.maxChecks) do
-        local c = cands[i]
-        local aim = gunAimPoint(c.model, c.root, origin)
-        local v, on = cam:WorldToViewportPoint(aim)
-        if on and v.Z > 0 and gunClearShot(cam, aim, char, c.model) then return c.model, aim end
-    end
-    return nil
-end
-
-local function gunShoot(tool, aim)
-    local cam = workspace.CurrentCamera
-    if not cam then return false end
-    if okVIM and VirtualInputManager then
-        local v = cam:WorldToViewportPoint(aim)
-        local inset = 0
-        pcall(function() inset = game:GetService("GuiService"):GetGuiInset().Y end)
-        local back
-        pcall(function() back = UserInputService:GetMouseLocation() end)
-        pcall(function()
-            VirtualInputManager:SendMouseMoveEvent(v.X, v.Y + inset, game)
-            task.wait(0.03)
-            VirtualInputManager:SendMouseButtonEvent(v.X, v.Y + inset, 0, true, game, 0)
-            task.wait(0.02)
-            VirtualInputManager:SendMouseButtonEvent(v.X, v.Y + inset, 0, false, game, 0)
-            task.wait(0.02)
-            if back then VirtualInputManager:SendMouseMoveEvent(back.X, back.Y, game) end
-        end)
-        return true
-    end
-    return pcall(function() tool:Activate() end)
-end
-
-function FA.gunM1(tool, hrp, targets)
-    if not tool or not FA.isGunTool(tool) then return false end
-    if FA.gunClickEnabled == false then return false end
-    local char = LocalPlayer.Character
-    local root = hrp or (char and char:FindFirstChild("HumanoidRootPart"))
-    local cam = workspace.CurrentCamera
-    if not root or not cam then return false end
-
-    local now = os.clock()
-    local interval = math.max(0.06, tonumber(FA.gunClickInterval) or 0.12)
-    if gunState.busy or now - gunState.lastShot < interval then return true end
-    if FA.userOverHub() then
-        gunState.status = "Chuột đang ở menu - tạm ngừng bắn"
-        return false
-    end
-
-    local mob, aim = gunPickTarget(cam, root.Position, char, targets)
-    if not mob then
-        gunState.status = "Không có mục tiêu trong tầm / tầm nhìn"
-        return false
-    end
-    gunState.lastShot = now
-    gunState.busy = true
-    gunState.status = "Bắn " .. mob.Name
-    task.spawn(function()
-        pcall(gunShoot, tool, aim)
-        gunState.busy = false
-    end)
-    return true
-end
-
-local function isFarmCombatActive()
-    return autoFarmEnabled
-        or _G.AutoFarmMobs
-        or _G.AutoFarmBones
-        or _G.AutoFarmKuri
-        or _G.AutoFarmKatakuri
-end
-
-local function performFastAttack()
-    local farmCombatActive = isFarmCombatActive()
-    -- Khi đang farm, vẫn phải duy trì đánh kể cả khi Fast Attack độc lập bị tắt.
-    if not fastAttackEnabled and not farmCombatActive then return end
-    resolveCombatRemotes(false)
-    -- FA.auto chỉ điều khiển Fast Attack độc lập; các chế độ farm tự bật đánh mục tiêu farm.
-    if not (FA.auto or farmCombatActive or raidFarmEnabled() or RAID_FIXED.running) then return end
-
-    local now = tick()
-    if now - (FA._lastAt or 0) < FA.interval then return end
-    FA._lastAt = now
-
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hum or hum.Health <= 0 or not hrp then return end
-
-    local targets = getAliveAttackTargets(getAttackLimit())
-    if #targets == 0 then return end
-
-    -- Đồng bộ lựa chọn vũ khí cho mọi luồng Fast Attack (không phụ thuộc tab farm nào).
-    if type(equipSelectedWeapon) == "function" and now - (FA._weaponEquipAt or 0) >= 0.35 then
-        FA._weaponEquipAt = now
-        pcall(equipSelectedWeapon)
-    end
-
-    local tool = char:FindFirstChildOfClass("Tool")
-    local aim = targets[1] and targets[1].hrp and targets[1].hrp.Position
-    local fruitM1 = tool and FA.fruitM1(tool, hrp, aim)
-    local isGun = FA.isGunTool(tool)
-    local gunFired = false
-    if tool and not fruitM1 and isGun then gunFired = FA.gunM1(tool, hrp, targets) end
-    local hasCombatRemote = (RegisterHit ~= nil) or (THit ~= nil)
-
-    if tool and not fruitM1 and not gunFired and not isGun and not hasCombatRemote
-        and os.clock() - (FA._toolActivateAt or 0) >= 0.16 then
-        FA._toolActivateAt = os.clock()
-        pcall(function() tool:Activate() end)
-    end
-    if not tool and not hasCombatRemote and okVU and VirtualUser and os.clock() - (FA._vuAt or 0) > 0.18 then
-        FA._vuAt = os.clock()
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton1(Vector2.new(800, 800))
-        end)
-    end
-
-    local validTargets, pairList = {}, {}
-    for _, t in ipairs(targets) do
-        if t and t.model and t.model.Parent and t.hrp and t.hrp.Parent then
-            validTargets[#validTargets + 1] = t
-            pairList[#pairList + 1] = {t.model, t.hrp}
-        end
-    end
-    if #validTargets == 0 then return end
-
-    if RegisterHit then
-        FA.sendHit(validTargets, pairList)
-    elseif THit then
-        for i = 1, math.min(#validTargets, getAttackLimit()) do
-            local t = validTargets[i]
-            pcall(function() THit:FireServer(t.hrp) end)
-        end
-    elseif RegisterAttack then
-        pcall(function() RegisterAttack:FireServer(0) end)
-    end
-end
-
-_G.MHSpawn(function()
-    while true do
-        task.wait(FA.interval)
-        if fastAttackEnabled or isFarmCombatActive() or raidFarmEnabled() or RAID_FIXED.running then pcall(performFastAttack) end
-    end
-end)
-
--- =========================================================
--- HAKI / RACE / OBSERVATION
--- =========================================================
-local function autoHaki()
-    local character = LocalPlayer.Character
-    if character and not character:FindFirstChild("HasBuso") then
-        local commF = getCommF()
-        if commF then pcall(function() commF:InvokeServer("Buso") end) end
-    end
-end
-
-local obsState = {on = false, lastTry = 0, attempts = 0, busy = false, pressedE = false, char = nil}
-Q.OBS_NAMES = {
-    ken = true, kenactive = true, kenon = true, kenhaki = true,
-    observation = true, observationhaki = true, observationactive = true,
-    instinct = true, instincthaki = true,
-}
-
-local function obsNameHit(n)
-    return Q.OBS_NAMES[(tostring(n):lower():gsub("[%s_%-]", ""))] == true
-end
-
-local function scanObservation()
-    local char = LocalPlayer.Character
-    if char then
-        for _, v in ipairs(char:GetChildren()) do
-            if obsNameHit(v.Name) then return true end
-        end
-    end
-    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if pg then
-        for _, v in ipairs(pg:GetDescendants()) do
-            if v:IsA("GuiObject") and obsNameHit(v.Name) and v.Visible then return true end
-        end
-    end
-    return false
-end
-
-local function pressE()
-    if okVIM and VirtualInputManager then
-        pcall(function()
-            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-            task.wait(0.1)
-            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-        end)
-    end
-end
-
-local function ensureObservation()
-    local char = LocalPlayer.Character
-    if not char or not char:FindFirstChildOfClass("Humanoid") then return end
-    if obsState.char ~= char then
-        obsState.char = char
-        obsState.attempts = 0
-        obsState.pressedE = false
-        obsState.lastTry = 0
-    end
-    if scanObservation() then obsState.on = true return end
-    obsState.on = false
-    if obsState.busy or tick() - obsState.lastTry < 3 then return end
-    obsState.lastTry = tick()
-    obsState.busy = true
-    _G.MHSpawn(function()
-        obsState.attempts = obsState.attempts + 1
-        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-        local commE = remotes and remotes:FindFirstChild("CommE")
-        if commE then pcall(function() commE:FireServer("Ken", true) end) end
-        task.wait(0.8)
-        if not scanObservation() and not obsState.pressedE and obsState.attempts >= 3 then
-            obsState.pressedE = true
-            pressE()
-            task.wait(1)
-        end
-        obsState.busy = false
-    end)
-end
-
-LocalPlayer.CharacterAdded:Connect(function()
-    obsState.lastTry = 0
-    task.delay(1.5, function()
-        if autoObservationEnabled then pcall(ensureObservation) end
-    end)
-end)
-
-_G.MHSpawn(function()
-    task.wait(1)
-    local lastHaki, lastV3, lastV4 = 0, 0, 0
-    while true do
-        task.wait(0.75)
-        pcall(function()
-            local nowT = tick()
-            if autoHakiEnabled and nowT - lastHaki >= 3 then lastHaki = nowT autoHaki() end
-            if autoObservationEnabled then ensureObservation() end
-            if autoRaceV3Enabled and nowT - lastV3 >= 5 then
-                lastV3 = nowT
-                local commF = getCommF()
-                if commF then pcall(function() commF:InvokeServer("ActivateAbility") end) end
-                if okVIM and VirtualInputManager then
-                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.T, false, game)
-                    task.wait(0.05)
-                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.T, false, game)
-                end
-            end
-            if autoRaceV4Enabled and okVIM and VirtualInputManager and nowT - lastV4 >= 5 then
-                lastV4 = nowT
-                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
-                task.wait(0.05)
-                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Y, false, game)
-            end
-        end)
-    end
-end)
-
--- =========================================================
--- NOCLIP + CHỐNG RƠI
--- =========================================================
-Q.NOCLIP = {on = false, orig = setmetatable({}, {__mode = "k"}), parts = {}, char = nil, at = 0}
+-- ===== BẢNG TRẠNG THÁI RAID =====
 do
-    local nc = Q.NOCLIP
-    -- Không bật Noclip tổng quát từ cấu hình của main; Raid tự quản lý collision riêng.
+    local STATE_COLORS = {
+        FARMING = Color3.fromRGB(90, 220, 120), ACTIVE = Color3.fromRGB(90, 220, 120),
+        START = Color3.fromRGB(255, 215, 0), BUY = Color3.fromRGB(255, 215, 0),
+        WAIT_RAID = Color3.fromRGB(255, 215, 0), WAIT_EXIT = Color3.fromRGB(255, 170, 60),
+        CHIP_READY = Color3.fromRGB(120, 200, 255), COOLDOWN = Color3.fromRGB(170, 170, 180),
+        RECOVER = Color3.fromRGB(255, 90, 90), UNAVAILABLE = Color3.fromRGB(255, 90, 90),
+    }
+    local GRAY = Color3.fromRGB(150, 152, 165)
+    local WHITE = Color3.fromRGB(235, 235, 242)
 
-    function nc.restore()
-        for part in pairs(nc.orig) do
-            if part.Parent then pcall(function() part.CanCollide = true end) end
+    local panel = Instance.new("Frame")
+    panel.Size = UDim2.new(1, 0, 0, 0)
+    panel.AutomaticSize = Enum.AutomaticSize.Y
+    panel.BackgroundColor3 = BANANA_CARD
+    panel.LayoutOrder = 0
+    panel.Parent = raidPage
+    addCorner(panel, 8)
+    addStroke(panel, BANANA_YELLOW, 1).Transparency = 0.5
+    local pp = Instance.new("UIPadding")
+    pp.PaddingTop, pp.PaddingBottom = UDim.new(0, 8), UDim.new(0, 8)
+    pp.PaddingLeft, pp.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
+    pp.Parent = panel
+    local pl = Instance.new("UIListLayout")
+    pl.Padding = UDim.new(0, 3)
+    pl.SortOrder = Enum.SortOrder.LayoutOrder
+    pl.Parent = panel
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 18)
+    title.BackgroundTransparency = 1
+    title.Text = "RAID STATUS"
+    title.TextColor3 = BANANA_YELLOW
+    title.TextSize = 12
+    title.Font = Enum.Font.GothamBold
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.LayoutOrder = 0
+    title.Parent = panel
+
+    local rows = {}
+    local function mkRow(key, label, order)
+        local r = Instance.new("Frame")
+        r.Size = UDim2.new(1, 0, 0, 16)
+        r.BackgroundTransparency = 1
+        r.LayoutOrder = order
+        r.Parent = panel
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(0, 92, 1, 0)
+        l.BackgroundTransparency = 1
+        l.Text = label
+        l.TextColor3 = GRAY
+        l.TextSize = 11
+        l.Font = Enum.Font.Gotham
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Parent = r
+        local v = Instance.new("TextLabel")
+        v.Size = UDim2.new(1, -96, 1, 0)
+        v.Position = UDim2.new(0, 96, 0, 0)
+        v.BackgroundTransparency = 1
+        v.Text = "-"
+        v.TextColor3 = WHITE
+        v.TextSize = 11
+        v.Font = Enum.Font.GothamMedium
+        v.TextXAlignment = Enum.TextXAlignment.Left
+        v.TextTruncate = Enum.TextTruncate.AtEnd
+        v.Parent = r
+        rows[key] = v
+    end
+    mkRow("state", "Trạng thái", 1)
+    mkRow("chip", "Chip", 2)
+    mkRow("raid", "Raid", 3)
+    mkRow("where", "Vị trí", 4)
+    mkRow("island", "Đảo", 5)
+    mkRow("mobs", "Quái còn lại", 6)
+    mkRow("auto", "Chế độ tự động", 7)
+    mkRow("cool", "Cooldown", 8)
+
+    local detail = Instance.new("TextLabel")
+    detail.Size = UDim2.new(1, 0, 0, 0)
+    detail.AutomaticSize = Enum.AutomaticSize.Y
+    detail.BackgroundTransparency = 1
+    detail.TextColor3 = Color3.fromRGB(255, 215, 0)
+    detail.TextSize = 11
+    detail.Font = Enum.Font.GothamMedium
+    detail.TextWrapped = true
+    detail.TextXAlignment = Enum.TextXAlignment.Left
+    detail.LayoutOrder = 9
+    detail.Parent = panel
+
+    local function onoff(v) return v and "BẬT" or "tắt" end
+
+    local function refresh()
+        local R = RAID_FIXED
+        local now = tick()
+
+        local st = tostring(R.coordinatorState or "IDLE")
+        rows.state.Text = st
+        rows.state.TextColor3 = STATE_COLORS[st] or WHITE
+
+        local hasChip = hasSpecialMicrochip()
+        rows.chip.Text = (hasChip and "Đã có Special Microchip" or "Chưa có chip") .. "  |  chọn: " .. tostring(selectedRaidChip)
+        rows.chip.TextColor3 = hasChip and Color3.fromRGB(90, 220, 120) or GRAY
+
+        local active = isRaidActive()
+        local timer = getRaidTimer()
+        local timerTxt = "tắt"
+        if timer and timer.Visible == true then
+            timerTxt = "bật"
+            local tl = timer:IsA("TextLabel") and timer or timer:FindFirstChildWhichIsA("TextLabel", true)
+            if tl and tl.Text ~= "" then timerTxt = tl.Text end
         end
-        table.clear(nc.orig)
+        rows.raid.Text = (active and ("Đang chạy (" .. tostring(R.activeReason or "?") .. ")") or "Không có Raid")
+            .. "  |  Timer: " .. timerTxt
+        rows.raid.TextColor3 = active and Color3.fromRGB(90, 220, 120) or GRAY
+
+        local inMap, dist, nearIdx = isInRaidMap()
+        if inMap then
+            rows.where.Text = "Trong map Raid (cách đảo " .. tostring(nearIdx or "?") .. " " .. math.floor(dist) .. " studs)"
+            rows.where.TextColor3 = Color3.fromRGB(90, 220, 120)
+        elseif R.awaitingExit then
+            rows.where.Text = "Raid xong - chờ rời map"
+            rows.where.TextColor3 = Color3.fromRGB(255, 170, 60)
+        else
+            rows.where.Text = "Ngoài map Raid"
+            rows.where.TextColor3 = GRAY
+        end
+
+        local cur = tonumber(R.currentIsland) or 0
+        local total = tonumber(R.finalIsland) or 5
+        local present = #getRealIslands()
+        rows.island.Text = (cur > 0 and (cur .. " / " .. total) or ("- / " .. total)) .. "  |  đảo đang có: " .. present
+            .. (R.completed and "  |  HOÀN THÀNH" or "")
+
+        local alive, onIsland = 0, 0
+        local ef = workspace:FindFirstChild("Enemies")
+        local ipos = cur > 0 and getIslandPos(cur) or nil
+        if ef and (active or inMap) then
+            for _, m in ipairs(ef:GetChildren()) do
+                local h = m:FindFirstChildOfClass("Humanoid")
+                local r0 = m:FindFirstChild("HumanoidRootPart")
+                if h and r0 and h.Health > 0 then
+                    if ipos and (r0.Position - ipos).Magnitude <= 650 then onIsland += 1 end
+                    for _, it in ipairs(getRealIslands()) do
+                        if (r0.Position - it.pos).Magnitude <= 650 then alive += 1 break end
+                    end
+                end
+            end
+        end
+        rows.mobs.Text = (active or inMap) and ("đảo hiện tại: " .. onIsland .. "  |  toàn Raid: " .. alive) or "-"
+
+        rows.auto.Text = "Mua " .. onoff(autoBuyChipEnabled) .. " · Start " .. onoff(autoStartRaidEnabled)
+            .. " · Farm " .. onoff(autoRaidEnabled) .. " · Aura " .. onoff(R.killAuraActive)
+            .. " · Law " .. onoff(_G.AutoLawRaid)
+
+        local function cd(t) return math.max(0, math.ceil((tonumber(t) or 0) - now)) end
+        rows.cool.Text = "mua " .. cd(R.nextBuyAt) .. "s · start " .. cd(R.nextStartAt)
+            .. "s · lỗi mua/start: " .. tostring(R.buyFailStreak) .. "/" .. tostring(R.startFailStreak)
+
+        local detailTxt = tostring(R.lastStatus or "")
+        if _G.AutoLawRaid and _G.MHLaw and _G.MHLaw.status then
+            detailTxt = detailTxt .. "\nLaw: " .. tostring(_G.MHLaw.status)
+        end
+        detail.Text = detailTxt
     end
 
-    RunService.Stepped:Connect(function()
-        local char = LocalPlayer.Character
-        if not char then return end
-        if not nc.on then
-            if next(nc.orig) then nc.restore() end
-            return
-        end
-        if nc.char ~= char or tick() - nc.at > 0.5 then
-            nc.char, nc.at, nc.parts = char, tick(), {}
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then nc.parts[#nc.parts + 1] = p end
-            end
-        end
-        for _, p in ipairs(nc.parts) do
-            if p.Parent and p.CanCollide then
-                nc.orig[p] = true
-                p.CanCollide = false
-            end
+    _G.MHSpawn(function()
+        while panel.Parent do
+            pcall(refresh)
+            task.wait(0.4)
         end
     end)
 end
 
-RunService.Stepped:Connect(function()
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
-    local active = RAID_FIXED.running or RAID_FIXED.noclipEnabled or RAID_FIXED.flying or raidFarmEnabled() or (_G.__FlyN or 0) > 0
-    local bv = hrp:FindFirstChild("FarmAntiFall")
-    if active then
-        if not bv then
-            bv = Instance.new("BodyVelocity")
-            bv.Name = "FarmAntiFall"
-            bv.MaxForce = Vector3.new(0, 1e6, 0)
-            bv.Velocity = Vector3.zero
-            bv.Parent = hrp
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health > 0 then
-            if hum.PlatformStand then hum.PlatformStand = false end
-            if hum.Sit then hum.Sit = false end
-            local st = hum:GetState()
-            if st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll
-                or st == Enum.HumanoidStateType.Physics then
-                pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
-            end
-            local cf = hrp.CFrame
-            if cf.UpVector.Y < 0.98 then
-                local look = cf.LookVector
-                local flat = Vector3.new(look.X, 0, look.Z)
-                if flat.Magnitude < 0.1 then
-                    local r = cf.RightVector
-                    flat = Vector3.new(-r.Z, 0, r.X)
-                end
-                if flat.Magnitude > 1e-3 then
-                    hrp.CFrame = CFrame.lookAt(cf.Position, cf.Position + flat.Unit)
-                    hrp.AssemblyAngularVelocity = Vector3.zero
-                end
-            end
-        end
-    elseif bv then
-        bv:Destroy()
-    end
+mkSection(raidPage, "Chip", 1)
+mkChipGrid(raidPage, raidChipsList, 2, selectedRaidChip, function(name)
+    selectedRaidChip = name
+    _G.SelectChip = name
 end)
 
-LocalPlayer.CharacterAdded:Connect(function()
-    FA.auto = fastAttackEnabled
-    RAID_FIXED.session += 1
-    farmSession = (farmSession or 0) + 1
-    if type(stopFarmHeadLock) == "function" then stopFarmHeadLock() end
-    cancelRaidFlight()
-    setRaidHold(nil)
-    setRaidNoclip(false)
-    RAID_FIXED.running = false
-    RAID_FIXED.entered = false
-    RAID_FIXED.activeSince = nil
-    RAID_FIXED.currentIsland = 0
-    RAID_FIXED.stopAura()
-    stopRaidPositionLock()
-    targetEnemy = nil
-    _G.__FlyN = _G.__FlyN or 0
-    Q.CursedShipTransit = nil
+mkSection(raidPage, "Auto Raid", 3)
+createToggleFeature(raidPage, "RaidBuyChipToggle", "Auto Buy Chip", "Automatically buy the selected chip (only when not in a Raid)", 4, autoBuyChipEnabled, function(state)
+    autoBuyChipEnabled = state
+    _G.AutoBuyChip = state
 end)
-
-
-
--- API dùng chung với giao diện chính trong code main.lua.
-local bringEnabled = false
-local bringMaxTargets = BRING_MAX_TARGETS
-local addonApi = {}
-
-function addonApi.setEspEnabled(value)
-    ESP.enabled = value == true
-    if not ESP.enabled then pcall(espClearAll) end
-end
-
-function addonApi.setEspOption(option, value)
-    if option == "boxes" or option == "tracers" or option == "names" then
-        ESP[option] = value == true
-    end
-end
-
-function addonApi.setEspDistance(value)
-    ESP.maxDistance = math.clamp(tonumber(value) or 4000, 100, 10000)
-end
-
-function addonApi.setBringEnabled(value)
-    bringEnabled = value == true
-    farmBringEnabled = bringEnabled
-    _G.FarmBring = bringEnabled
-end
-
-function addonApi.getBringEnabled()
-    return bringEnabled
-end
-
-function addonApi.setBringRadius(value)
-    BRING_RADIUS = math.clamp(math.floor(tonumber(value) or 320), 50, 1200)
-end
-
-function addonApi.setBringMaxTargets(value)
-    BRING_MAX_TARGETS = math.clamp(math.floor(tonumber(value) or 10), 1, 32)
-    bringMaxTargets = BRING_MAX_TARGETS
-end
-
-function addonApi.bringAt(anchorPos, filterFn)
-    if not bringEnabled then return {} end
-    return farmBringMobs(anchorPos, BRING_RADIUS, filterFn, bringMaxTargets)
-end
-
-function addonApi.setAutoBuyChip(value)
-    autoBuyChipEnabled = value == true
-    _G.AutoBuyChip = autoBuyChipEnabled
-end
-
-function addonApi.setAutoStartRaid(value)
-    autoStartRaidEnabled = value == true
-    _G.StartRaid = autoStartRaidEnabled
-end
-
-function addonApi.setAutoRaid(value)
-    autoRaidEnabled = value == true
-    _G.Dungeon = autoRaidEnabled
-    if autoRaidEnabled then
+createToggleFeature(raidPage, "RaidStartToggle", "Auto Start Raid", "Automatically press the Raid start button when you hold a chip", 5, autoStartRaidEnabled, function(state)
+    autoStartRaidEnabled = state
+    _G.StartRaid = state
+end)
+createToggleFeature(raidPage, "RaidFarmToggle", "Auto Raid", "Farm every Raid island automatically once you are inside the Raid map", 6, autoRaidEnabled, function(state)
+    autoRaidEnabled = state
+    _G.Dungeon = state
+    if state then
         RAID_FIXED.completed = false
-        RAID_FIXED.awaitingExit = false
     else
         RAID_FIXED.session += 1
-        RAID_FIXED.stopAura()
-        stopRaidPositionLock()
-        setRaidHold(nil)
-        cancelRaidFlight()
-        setRaidNoclip(false)
-        restoreCharacterCollision()
         targetEnemy = nil
-        stopAllFlying()
+        pcall(stopAllFlying)
     end
-end
-
-function addonApi.setRaidKillAura(value)
-    _G.RaidKillAura = value == true
-    if not _G.RaidKillAura and RAID_FIXED then RAID_FIXED.stopAura() end
-end
-
-function addonApi.setRaidAuraIsland(value)
-    _G.RaidKillAuraIsland = math.clamp(math.floor(tonumber(value) or 4), 1, 5)
-end
-
-function addonApi.setRaidHeight(value)
-    RAID_FIXED.lockHeight = math.clamp(tonumber(value) or 22, 0, 100)
-end
-
-function addonApi.setAutoLawRaid(value)
-    _G.AutoLawRaid = value == true
-    if not _G.AutoLawRaid then
+end)
+createToggleFeature(raidPage, "RaidKillAuraToggle", "Raid Kill Aura", "Islands 4-5: gather mobs into a cluster, Fast Attack handles the damage", 7, _G.RaidKillAura, function(state)
+    _G.RaidKillAura = state
+end)
+createToggleFeature(raidPage, "AutoLawRaidToggle", "Auto Law Raid", "Automatically fight the Order (Law) boss in Sea 2", 8, _G.AutoLawRaid, function(state)
+    _G.AutoLawRaid = state
+    if not state then
         targetEnemy = nil
-        stopAllFlying()
+        pcall(stopAllFlying)
     end
-end
+end)
 
-function addonApi.setChip(value)
-    for _, chipName in ipairs(raidChipsList) do
-        if chipName == value then
-            selectedRaidChip = chipName
-            _G.SelectChip = chipName
-            return true
-        end
-    end
-    return false
-end
+mkSection(raidPage, "Farm", 9)
+createInputFeature(raidPage, "Raid Farm Distance", farmDistanceHeight, 10, function(val)
+    local n = math.clamp(math.floor(tonumber(val) or farmDistanceHeight), 0, 100)
+    farmDistanceHeight = n
+    RAID_FIXED.lockHeight = n
+    if valueBox then valueBox.Text = tostring(n) end
+    if sliderFill then sliderFill.Size = UDim2.new(n / 100, 0, 1, 0) end
+end)
 
-function addonApi.getChipList()
-    return raidChipsList
-end
-
-function addonApi.getRaidStatus()
-    return tostring(RAID_FIXED and RAID_FIXED.lastStatus or "Raid chưa khởi tạo")
-end
-
-function addonApi.getRaidState()
-    return tostring(RAID_FIXED and RAID_FIXED.coordinatorState or "Idle")
-end
-
-function addonApi.setFastAttack(value)
-    fastAttackEnabled = value == true
-    FA.auto = fastAttackEnabled
-end
-
-function addonApi.stop()
-    bringEnabled = false
-    farmBringEnabled = false
-    _G.FarmBring = false
-    ESP.enabled = false
-    pcall(espClearAll)
-    autoBuyChipEnabled = false
-    autoStartRaidEnabled = false
-    autoRaidEnabled = false
-    _G.AutoBuyChip = false
-    _G.StartRaid = false
-    _G.Dungeon = false
-    _G.AutoLawRaid = false
-    RAID_FIXED.session += 1
-    pcall(function() RAID_FIXED.stopAura() end)
-    pcall(stopRaidPositionLock)
-    pcall(setRaidHold, nil)
-    pcall(cancelRaidFlight)
-    pcall(setRaidNoclip, false)
-    pcall(restoreCharacterCollision)
-    targetEnemy = nil
-    pcall(stopAllFlying)
-end
-
-_G.MHBFAddon = addonApi
-return addonApi
-
-]===]
-    local compiler = loadstring or load
-    if type(compiler) == "function" then
-        local compiled, compileErr = compiler(source)
-        if compiled then
-            local ok, result = pcall(compiled)
-            if ok and type(result) == "table" then
-                MHBFAddon = result
-            else
-                warn("[Minh Hub Add-on] Không khởi tạo được module BF: " .. tostring(result))
-            end
-        else
-            warn("[Minh Hub Add-on] Lỗi biên dịch module BF: " .. tostring(compileErr))
-        end
-    else
-        warn("[Minh Hub Add-on] Executor không hỗ trợ loadstring/load.")
-    end
-end
-
-if MHBFAddon then
-    local addonsPage = createTab("Addons", "A", false)
-
-    local function addonSection(text, order)
-        local card = Instance.new("Frame")
-        card.Size = UDim2.new(1, 0, 0, 28)
-        card.BackgroundColor3 = BANANA_SIDEBAR
-        card.LayoutOrder = order
-        card.Parent = addonsPage
-        addCorner(card, 6)
-        local label = Instance.new("TextLabel")
-        label.Size = UDim2.new(1, -20, 1, 0)
-        label.Position = UDim2.new(0, 10, 0, 0)
-        label.BackgroundTransparency = 1
-        label.Text = text
-        label.TextColor3 = BANANA_YELLOW
-        label.TextSize = 12
-        label.Font = Enum.Font.GothamBold
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.Parent = card
-    end
-
-    addonSection("ESP PLAYER", 1)
-    createToggleFeature(addonsPage, "AddonESPEnabled", "ESP Player", "Bật/tắt đánh dấu người chơi khác", 2, false, function(v)
-        MHBFAddon.setEspEnabled(v)
-    end)
-    createToggleFeature(addonsPage, "AddonESPBoxes", "ESP Box / Highlight", "Hiện khung viền quanh nhân vật", 3, true, function(v)
-        MHBFAddon.setEspOption("boxes", v)
-    end)
-    createToggleFeature(addonsPage, "AddonESPTracers", "ESP Tracer", "Hiện đường chỉ tới người chơi", 4, true, function(v)
-        MHBFAddon.setEspOption("tracers", v)
-    end)
-    createToggleFeature(addonsPage, "AddonESPNames", "ESP Name", "Hiện tên người chơi", 5, true, function(v)
-        MHBFAddon.setEspOption("names", v)
-    end)
-    createInputFeature(addonsPage, "ESP Distance", 4000, 6, function(v)
-        MHBFAddon.setEspDistance(v)
-    end)
-
-    addonSection("BRING MOBS", 10)
-    createToggleFeature(addonsPage, "AddonBringMobs", "Bring Mobs", "Gom quái quanh mục tiêu trong lúc Auto Farm đang chạy", 11, false, function(v)
-        MHBFAddon.setBringEnabled(v)
-    end)
-    createInputFeature(addonsPage, "Bring Radius", 320, 12, function(v)
-        MHBFAddon.setBringRadius(v)
-    end)
-    createInputFeature(addonsPage, "Max Mobs / Tick", 10, 13, function(v)
-        MHBFAddon.setBringMaxTargets(v)
-    end)
-
-    addonSection("RAID", 20)
-    local chipNames = MHBFAddon.getChipList()
-    local selectedChipIndex = 1
-    local chipCard = Instance.new("Frame")
-    chipCard.Size = UDim2.new(1, 0, 0, 38)
-    chipCard.BackgroundColor3 = BANANA_CARD
-    chipCard.LayoutOrder = 21
-    chipCard.Parent = addonsPage
-    addCorner(chipCard, 6)
-    local chipLabel = Instance.new("TextLabel")
-    chipLabel.Size = UDim2.new(0.5, 0, 1, 0)
-    chipLabel.Position = UDim2.new(0, 12, 0, 0)
-    chipLabel.BackgroundTransparency = 1
-    chipLabel.Text = "Raid Chip"
-    chipLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    chipLabel.TextSize = 12
-    chipLabel.Font = Enum.Font.GothamMedium
-    chipLabel.TextXAlignment = Enum.TextXAlignment.Left
-    chipLabel.Parent = chipCard
-    local chipButton = Instance.new("TextButton")
-    chipButton.Size = UDim2.new(0, 130, 0, 26)
-    chipButton.Position = UDim2.new(1, -142, 0.5, -13)
-    chipButton.BackgroundColor3 = BANANA_SIDEBAR
-    chipButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-    chipButton.TextSize = 12
-    chipButton.Font = Enum.Font.GothamBold
-    chipButton.Text = chipNames[selectedChipIndex]
-    chipButton.Parent = chipCard
-    addCorner(chipButton, 6)
-    chipButton.MouseButton1Click:Connect(function()
-        selectedChipIndex = (selectedChipIndex % #chipNames) + 1
-        local chipName = chipNames[selectedChipIndex]
-        chipButton.Text = chipName
-        MHBFAddon.setChip(chipName)
-    end)
-
-    createToggleFeature(addonsPage, "AddonRaidBuyChip", "Auto Buy Chip", "Tự mua chip Raid đã chọn", 22, false, function(v)
-        if v then
-            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
-                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
-            end
-        end
-        MHBFAddon.setAutoBuyChip(v)
-    end)
-    createToggleFeature(addonsPage, "AddonRaidStart", "Auto Start Raid", "Có chip thì tự bắt đầu Raid", 23, false, function(v)
-        if v then
-            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
-                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
-            end
-        end
-        MHBFAddon.setAutoStartRaid(v)
-    end)
-    createToggleFeature(addonsPage, "AddonRaidFarm", "Auto Raid Farm", "Vào khu Raid rồi tự di chuyển và đánh các đảo", 24, false, function(v)
-        if v then
-            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
-                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
-            end
-        end
-        MHBFAddon.setAutoRaid(v)
-    end)
-    createToggleFeature(addonsPage, "AddonRaidAura", "Raid Kill Aura", "Gom quái theo cụm ở các đảo cuối Raid", 25, true, function(v)
-        MHBFAddon.setRaidKillAura(v)
-    end)
-    createToggleFeature(addonsPage, "AddonLawRaid", "Auto Law Raid", "Tự đánh Order / Law tại Sea 2", 26, false, function(v)
-        if v then
-            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
-                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
-            end
-        end
-        MHBFAddon.setAutoLawRaid(v)
-    end)
-    createToggleFeature(addonsPage, "AddonRaidFastAttack", "Fast Attack", "Bật Fast Attack độc lập; Auto Raid vẫn tự đánh khi đang trong Raid", 27, false, function(v)
-        MHBFAddon.setFastAttack(v)
-    end)
-    createInputFeature(addonsPage, "Raid Farm Height", 22, 28, function(v)
-        MHBFAddon.setRaidHeight(v)
-    end)
-    createInputFeature(addonsPage, "Aura Start Island", 4, 29, function(v)
-        MHBFAddon.setRaidAuraIsland(v)
-    end)
-
-    local raidStatusCard = Instance.new("Frame")
-    raidStatusCard.Size = UDim2.new(1, 0, 0, 52)
-    raidStatusCard.BackgroundColor3 = BANANA_CARD
-    raidStatusCard.LayoutOrder = 30
-    raidStatusCard.Parent = addonsPage
-    addCorner(raidStatusCard, 6)
-    addStroke(raidStatusCard, BANANA_CARD_BORDER, 1)
-    local raidStatusLabel = Instance.new("TextLabel")
-    raidStatusLabel.Size = UDim2.new(1, -20, 1, -8)
-    raidStatusLabel.Position = UDim2.new(0, 10, 0, 4)
-    raidStatusLabel.BackgroundTransparency = 1
-    raidStatusLabel.TextColor3 = Color3.fromRGB(225, 225, 230)
-    raidStatusLabel.TextSize = 11
-    raidStatusLabel.Font = Enum.Font.Gotham
-    raidStatusLabel.TextWrapped = true
-    raidStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-    raidStatusLabel.Parent = raidStatusCard
-    _G.MHSpawn(function()
-        while raidStatusLabel.Parent do
-            raidStatusLabel.Text = "Raid: " .. MHBFAddon.getRaidState() .. "\n" .. MHBFAddon.getRaidStatus()
-            task.wait(0.5)
-        end
-    end)
-
-    -- Gắn Bring Mobs vào đúng mục tiêu của vòng Auto Farm chính trong main.lua.
-    -- Nếu module chưa sẵn sàng ở frame đầu, vòng farm sẽ tự thử lại ở frame sau.
-    _G.MHBringMobsAt = function(position, filterFn)
-        if MHBFAddon and MHBFAddon.getBringEnabled() then
-            return MHBFAddon.bringAt(position, filterFn)
-        end
-        return {}
-    end
-else
-    warn("[Minh Hub] Add-on ESP / Raid / Bring Mobs chưa được khởi tạo; xem lỗi [Minh Hub Add-on] phía trên.")
-end
+-- =========================================================
+-- GOM QUÁI: cài đặt trong tab Config
+-- =========================================================
+createToggleFeature(settingsPage, "BringMobToggle", "Bring Mob", "Gather nearby mobs onto the farm target while farming", 16, bringMobsEnabled, function(state)
+    bringMobsEnabled = state
+end)
+createInputFeature(settingsPage, "Bring Mob Count", maxBringCount, 17, function(val)
+    maxBringCount = math.clamp(math.floor(tonumber(val) or 6), 1, 10)
+end)
 end)()
+
+
+-- =========================================================
+-- TAB ESP: Player ESP (tracer + khung) + Fruit ESP + chọn người chơi / dịch chuyển
+-- Ghép từ bản "Intelligent Raid".
+-- =========================================================
+;(function()
+local gen = _G.MHGen
+local function bindGen(signal, fn)
+    local conn
+    conn = signal:Connect(function(...)
+        if _G.MHGen ~= gen then
+            if conn then conn:Disconnect() end
+            return
+        end
+        return fn(...)
+    end)
+    return conn
+end
+
+local function getPlayerRoot()
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local ESP = {
+    enabled      = false,
+    tracers      = true,
+    boxes        = true,
+    names        = true,
+    maxDistance  = 4000,
+    objects      = {},
+}
+_G.MHEsp = ESP
+
+local hasDrawing = false
+pcall(function()
+    if typeof(Drawing) == "table" and type(Drawing.new) == "function" then
+        local t = Drawing.new("Line")
+        if t then
+            hasDrawing = true
+            pcall(function() t:Remove() end)
+        end
+    end
+end)
+
+local espGuiParent
+pcall(function()
+    if gethui then espGuiParent = gethui() end
+end)
+if not espGuiParent then
+    pcall(function() espGuiParent = game:GetService("CoreGui") end)
+end
+if not espGuiParent then
+    espGuiParent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local espScreen = Instance.new("ScreenGui")
+espScreen.Name = "MinhHubESP"
+espScreen.ResetOnSpawn = false
+espScreen.IgnoreGuiInset = true
+espScreen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+espScreen.DisplayOrder = 1000
+espScreen.Enabled = true
+pcall(function()
+    if syn and syn.protect_gui then syn.protect_gui(espScreen) end
+end)
+pcall(function()
+    if protect_gui then protect_gui(espScreen) end
+end)
+espScreen.Parent = espGuiParent
+
+local function espDestroyObj(obj)
+    if not obj then return end
+    pcall(function()
+        if typeof(obj) == "Instance" then
+            obj:Destroy()
+        elseif type(obj) == "table" or type(obj) == "userdata" then
+            if obj.Remove then obj:Remove()
+            elseif obj.Destroy then obj:Destroy() end
+        end
+    end)
+end
+
+local function espClearPlayer(plr)
+    local pack = ESP.objects[plr]
+    if not pack then return end
+    for _, obj in pairs(pack) do
+        espDestroyObj(obj)
+    end
+    ESP.objects[plr] = nil
+end
+
+local function espClearAll()
+    for plr in pairs(ESP.objects) do
+        espClearPlayer(plr)
+    end
+    ESP.objects = {}
+end
+_G.MHEspClear = espClearAll
+
+local function espWorldToScreen(pos)
+    local cam = workspace.CurrentCamera
+    if not cam then return Vector2.zero, false end
+    local v, onScreen = cam:WorldToViewportPoint(pos)
+    return Vector2.new(v.X, v.Y), (onScreen and v.Z > 0)
+end
+
+local function makeDraw(kind, props)
+    if not hasDrawing then return nil end
+    local ok, d = pcall(function() return Drawing.new(kind) end)
+    if not ok or not d then return nil end
+    for k, v in pairs(props or {}) do
+        pcall(function() d[k] = v end)
+    end
+    return d
+end
+
+local function espEnsure(plr)
+    if ESP.objects[plr] then return ESP.objects[plr] end
+    local pack = {}
+
+    -- === ScreenGui box (đen ngoài + trắng trong) ===
+    local box = Instance.new("Frame")
+    box.Name = "Box_" .. plr.Name
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.ZIndex = 10
+    box.Parent = espScreen
+    local stBlack = Instance.new("UIStroke")
+    stBlack.Thickness = 3
+    stBlack.Color = Color3.new(0, 0, 0)
+    stBlack.LineJoinMode = Enum.LineJoinMode.Miter
+    stBlack.Parent = box
+    local stWhite = Instance.new("UIStroke")
+    stWhite.Thickness = 1.5
+    stWhite.Color = Color3.new(1, 1, 1)
+    stWhite.LineJoinMode = Enum.LineJoinMode.Miter
+    stWhite.Parent = box
+    pack.guiBox = box
+
+    -- === Tracer line ===
+    local line = Instance.new("Frame")
+    line.Name = "Tracer_" .. plr.Name
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.BackgroundColor3 = Color3.new(1, 1, 1)
+    line.BorderSizePixel = 0
+    line.Visible = false
+    line.ZIndex = 9
+    line.Parent = espScreen
+    local lineStroke = Instance.new("UIStroke")
+    lineStroke.Thickness = 2
+    lineStroke.Color = Color3.new(0, 0, 0)
+    lineStroke.Parent = line
+    pack.guiTracer = line
+
+    -- === Name label ===
+    local lbl = Instance.new("TextLabel")
+    lbl.Name = "Name_" .. plr.Name
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 14
+    lbl.TextColor3 = Color3.new(1, 1, 1)
+    lbl.TextStrokeTransparency = 0
+    lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    lbl.TextXAlignment = Enum.TextXAlignment.Center
+    lbl.Visible = false
+    lbl.ZIndex = 11
+    lbl.Parent = espScreen
+    pack.guiName = lbl
+
+    -- === Highlight 3D outline ===
+    local hl = Instance.new("Highlight")
+    hl.Name = "HL_" .. plr.Name
+    hl.FillColor = Color3.new(1, 1, 1)
+    hl.FillTransparency = 0.85
+    hl.OutlineColor = Color3.new(1, 1, 1)
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Enabled = false
+    hl.Parent = espScreen
+    pack.highlight = hl
+
+    -- === Drawing extras (nếu executor hỗ trợ) ===
+    if hasDrawing then
+        pack.dBoxO = makeDraw("Square", {Thickness=3, Filled=false, Color=Color3.new(0,0,0), Transparency=0, Visible=false})
+        pack.dBoxI = makeDraw("Square", {Thickness=1, Filled=false, Color=Color3.new(1,1,1), Transparency=0, Visible=false})
+        pack.dLineO = makeDraw("Line", {Thickness=3, Color=Color3.new(0,0,0), Transparency=0, Visible=false})
+        pack.dLineI = makeDraw("Line", {Thickness=1, Color=Color3.new(1,1,1), Transparency=0, Visible=false})
+        pack.dName = makeDraw("Text", {
+            Size=16, Center=true, Outline=true,
+            OutlineColor=Color3.new(0,0,0), Color=Color3.new(1,1,1),
+            Font=2, Transparency=0, Visible=false,
+        })
+    end
+
+    ESP.objects[plr] = pack
+    return pack
+end
+
+local function espUpdate()
+    if not ESP.enabled then
+        if next(ESP.objects) ~= nil then
+            espClearAll()
+        end
+        return
+    end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local myRoot = getPlayerRoot()
+    local vp = cam.ViewportSize
+    local screenTop = Vector2.new(vp.X * 0.5, 2)
+    local seen = {}
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local root = char:FindFirstChild("HumanoidRootPart")
+                local head = char:FindFirstChild("Head")
+                if hum and root and hum.Health > 0 then
+                    local dist = 0
+                    if myRoot then
+                        dist = (root.Position - myRoot.Position).Magnitude
+                    end
+                    if dist <= ESP.maxDistance then
+                        seen[plr] = true
+                        local pack = espEnsure(plr)
+
+                        local topWorld = head and (head.Position + Vector3.new(0, 0.8, 0)) or (root.Position + Vector3.new(0, 2.2, 0))
+                        local botWorld = root.Position - Vector3.new(0, 3.0, 0)
+                        local midWorld = root.Position
+
+                        local top2d, onT = espWorldToScreen(topWorld)
+                        local bot2d, onB = espWorldToScreen(botWorld)
+                        local mid2d, onM = espWorldToScreen(midWorld)
+                        local onScreen = onT or onB or onM
+
+                        -- BOX 2D
+                        if ESP.boxes and onScreen and onT and onB then
+                            local h = math.abs(top2d.Y - bot2d.Y)
+                            local w = math.max(h * 0.55, 16)
+                            local y = math.min(top2d.Y, bot2d.Y)
+                            local x = mid2d.X - w * 0.5
+                            pack.guiBox.Size = UDim2.fromOffset(w, math.max(h, 22))
+                            pack.guiBox.Position = UDim2.fromOffset(x, y)
+                            pack.guiBox.Visible = true
+                            if pack.dBoxO and pack.dBoxI then
+                                local size = Vector2.new(w, math.max(h, 22))
+                                local pos = Vector2.new(x, y)
+                                pcall(function()
+                                    pack.dBoxO.Size = size; pack.dBoxO.Position = pos; pack.dBoxO.Visible = true
+                                    pack.dBoxI.Size = size; pack.dBoxI.Position = pos; pack.dBoxI.Visible = true
+                                end)
+                            end
+                        else
+                            pack.guiBox.Visible = false
+                            if pack.dBoxO then pcall(function() pack.dBoxO.Visible = false end) end
+                            if pack.dBoxI then pcall(function() pack.dBoxI.Visible = false end) end
+                        end
+
+                        -- TRACER
+                        if ESP.tracers and onScreen and onM then
+                            local delta = mid2d - screenTop
+                            local length = delta.Magnitude
+                            local mid = (screenTop + mid2d) * 0.5
+                            local angle = math.deg(math.atan2(delta.Y, delta.X))
+                            pack.guiTracer.Size = UDim2.fromOffset(math.max(length, 1), 2)
+                            pack.guiTracer.Position = UDim2.fromOffset(mid.X, mid.Y)
+                            pack.guiTracer.Rotation = angle
+                            pack.guiTracer.Visible = true
+                            if pack.dLineO and pack.dLineI then
+                                pcall(function()
+                                    pack.dLineO.From = screenTop; pack.dLineO.To = mid2d; pack.dLineO.Visible = true
+                                    pack.dLineI.From = screenTop; pack.dLineI.To = mid2d; pack.dLineI.Visible = true
+                                end)
+                            end
+                        else
+                            pack.guiTracer.Visible = false
+                            if pack.dLineO then pcall(function() pack.dLineO.Visible = false end) end
+                            if pack.dLineI then pcall(function() pack.dLineI.Visible = false end) end
+                        end
+
+                        -- NAME
+                        if ESP.names and onScreen and onT then
+                            pack.guiName.Text = string.format("%s [%.0fm]", plr.Name, dist)
+                            pack.guiName.Size = UDim2.fromOffset(220, 18)
+                            pack.guiName.Position = UDim2.fromOffset(mid2d.X - 110, math.min(top2d.Y, bot2d.Y) - 20)
+                            pack.guiName.Visible = true
+                            if pack.dName then
+                                pcall(function()
+                                    pack.dName.Text = pack.guiName.Text
+                                    pack.dName.Position = Vector2.new(mid2d.X, math.min(top2d.Y, bot2d.Y) - 18)
+                                    pack.dName.Visible = true
+                                end)
+                            end
+                        else
+                            pack.guiName.Visible = false
+                            if pack.dName then pcall(function() pack.dName.Visible = false end) end
+                        end
+
+                        -- HIGHLIGHT 3D
+                        if ESP.boxes then
+                            pack.highlight.Adornee = char
+                            pack.highlight.Enabled = true
+                            pack.highlight.OutlineColor = Color3.new(1, 1, 1)
+                        else
+                            pack.highlight.Enabled = false
+                            pack.highlight.Adornee = nil
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for plr, pack in pairs(ESP.objects) do
+        if not seen[plr] then
+            if pack.guiBox then pack.guiBox.Visible = false end
+            if pack.guiTracer then pack.guiTracer.Visible = false end
+            if pack.guiName then pack.guiName.Visible = false end
+            if pack.highlight then
+                pack.highlight.Enabled = false
+                pack.highlight.Adornee = nil
+            end
+            if pack.dBoxO then pcall(function() pack.dBoxO.Visible = false end) end
+            if pack.dBoxI then pcall(function() pack.dBoxI.Visible = false end) end
+            if pack.dLineO then pcall(function() pack.dLineO.Visible = false end) end
+            if pack.dLineI then pcall(function() pack.dLineI.Visible = false end) end
+            if pack.dName then pcall(function() pack.dName.Visible = false end) end
+            if not plr.Parent then
+                espClearPlayer(plr)
+            end
+        end
+    end
+end
+
+bindGen(RunService.RenderStepped, function()
+    pcall(espUpdate)
+end)
+
+bindGen(Players.PlayerRemoving, function(plr)
+    espClearPlayer(plr)
+end)
+
+_G.MHEspDebug = function()
+    local n = 0
+    for _ in pairs(ESP.objects) do n = n + 1 end
+    return {
+        enabled = ESP.enabled,
+        hasDrawing = hasDrawing,
+        tracked = n,
+        players = #Players:GetPlayers() - 1,
+        guiParent = espScreen.Parent and espScreen.Parent:GetFullName() or "nil",
+        guiEnabled = espScreen.Enabled,
+    }
+end
+
+
+do
+    local FRUIT = {enabled = false, maxDistance = 100000, objects = {}, nextScan = 0}
+    _G.MHFruitEsp = FRUIT
+
+    local function fruitClear(inst)
+        local pack = FRUIT.objects[inst]
+        if not pack then return end
+        pcall(function() if pack.gui then pack.gui:Destroy() end end)
+        pcall(function() if pack.hl then pack.hl:Destroy() end end)
+        FRUIT.objects[inst] = nil
+    end
+
+    local function fruitClearAll()
+        for inst in pairs(FRUIT.objects) do fruitClear(inst) end
+        FRUIT.objects = {}
+    end
+
+    local function isSpawnedFruit(obj)
+        if not (obj:IsA("Tool") or obj:IsA("Model")) then return false end
+        local nm = string.lower(obj.Name)
+        if not string.find(nm, "fruit", 1, true) then return false end
+        if obj:FindFirstChildWhichIsA("Humanoid") then return false end -- không phải NPC/quái
+        return obj:FindFirstChild("Handle") ~= nil or obj:FindFirstChildWhichIsA("BasePart", true) ~= nil
+    end
+
+    local function fruitPart(obj)
+        return obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    local function fruitEnsure(obj, part)
+        local pack = FRUIT.objects[obj]
+        if pack and pack.gui and pack.gui.Parent then return pack end
+        if pack then fruitClear(obj) end
+        pack = {}
+
+        local gui = Instance.new("BillboardGui")
+        gui.Name = "MHFruit_" .. obj.Name
+        gui.AlwaysOnTop = true
+        gui.Size = UDim2.fromOffset(200, 34)
+        gui.StudsOffset = Vector3.new(0, 3, 0)
+        gui.Adornee = part
+        gui.Parent = espScreen
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.fromScale(1, 1)
+        lbl.BackgroundTransparency = 1
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 14
+        lbl.TextColor3 = Color3.fromRGB(255, 220, 90)
+        lbl.TextStrokeTransparency = 0
+        lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+        lbl.Parent = gui
+        pack.gui, pack.label = gui, lbl
+
+        local hl = Instance.new("Highlight")
+        hl.FillColor = Color3.fromRGB(255, 220, 90)
+        hl.FillTransparency = 0.6
+        hl.OutlineColor = Color3.new(1, 1, 1)
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Adornee = obj
+        hl.Parent = espScreen
+        pack.hl = hl
+
+        FRUIT.objects[obj] = pack
+        return pack
+    end
+
+    local function fruitScan()
+        local found = {}
+        -- Trái spawn nằm trực tiếp trong workspace (Tool/Model có Handle)
+        for _, obj in ipairs(workspace:GetChildren()) do
+            if isSpawnedFruit(obj) then found[obj] = true end
+        end
+        return found
+    end
+
+    bindGen(RunService.Heartbeat, function()
+        if not FRUIT.enabled then
+            if next(FRUIT.objects) ~= nil then fruitClearAll() end
+            return
+        end
+        local now = tick()
+        if now >= FRUIT.nextScan then
+            FRUIT.nextScan = now + 1
+            local found = fruitScan()
+            for obj in pairs(found) do
+                local part = fruitPart(obj)
+                if part then fruitEnsure(obj, part) end
+            end
+            for obj in pairs(FRUIT.objects) do
+                if not found[obj] or not obj.Parent then fruitClear(obj) end
+            end
+        end
+        local root = getPlayerRoot()
+        for obj, pack in pairs(FRUIT.objects) do
+            local part = obj.Parent and fruitPart(obj)
+            if not part then
+                fruitClear(obj)
+            else
+                local d = root and (part.Position - root.Position).Magnitude or 0
+                pack.gui.Adornee = part
+                pack.label.Text = string.format("%s [%dm]", obj.Name, math.floor(d))
+            end
+        end
+    end)
+
+    _G.MHFruitEspClear = fruitClearAll
+end
+
+-- Khi menu bị xóa (MHGen tăng): gỡ toàn bộ ESP khỏi màn hình.
+task.spawn(function()
+    while _G.MHGen == gen do task.wait(1) end
+    pcall(function() espClearAll() end)
+    pcall(function() if _G.MHFruitEspClear then _G.MHFruitEspClear() end end)
+    pcall(function() espScreen:Destroy() end)
+end)
+
+-- =========================================================
+-- THÀNH PHẦN GIAO DIỆN
+-- =========================================================
+local function mkSection(page, text, order)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 20)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = BANANA_YELLOW
+    lbl.TextSize = 12
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.LayoutOrder = order
+    lbl.Parent = page
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 4)
+    pad.Parent = lbl
+    return lbl
+end
+
+local function mkActionButton(page, title, btnText, order, cb)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 38)
+    card.BackgroundColor3 = BANANA_CARD
+    card.LayoutOrder = order
+    card.Parent = page
+    addCorner(card, 6)
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(0.55, 0, 1, 0)
+    t.Position = UDim2.new(0, 12, 0, 0)
+    t.BackgroundTransparency = 1
+    t.Text = title
+    t.TextColor3 = Color3.fromRGB(255, 255, 255)
+    t.TextSize = 12
+    t.Font = Enum.Font.GothamMedium
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Parent = card
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0, 110, 0, 26)
+    b.Position = UDim2.new(1, -120, 0.5, -13)
+    b.BackgroundColor3 = BANANA_SIDEBAR
+    b.TextColor3 = BANANA_YELLOW
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.Text = btnText
+    b.AutoButtonColor = true
+    b.Parent = card
+    addCorner(b, 6)
+    addStroke(b, BANANA_CARD_BORDER, 1)
+    b.MouseButton1Click:Connect(function() pcall(cb) end)
+    return card
+end
+
+local function mkPlayerDropdown(page, title, order, onPick)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, 0, 0, 0)
+    holder.AutomaticSize = Enum.AutomaticSize.Y
+    holder.BackgroundTransparency = 1
+    holder.LayoutOrder = order
+    holder.Parent = page
+    local lay = Instance.new("UIListLayout")
+    lay.Padding = UDim.new(0, 4)
+    lay.SortOrder = Enum.SortOrder.LayoutOrder
+    lay.Parent = holder
+
+    local head = Instance.new("Frame")
+    head.Size = UDim2.new(1, 0, 0, 38)
+    head.BackgroundColor3 = BANANA_CARD
+    head.LayoutOrder = 1
+    head.Parent = holder
+    addCorner(head, 6)
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(0.45, 0, 1, 0)
+    t.Position = UDim2.new(0, 12, 0, 0)
+    t.BackgroundTransparency = 1
+    t.Text = title
+    t.TextColor3 = Color3.fromRGB(255, 255, 255)
+    t.TextSize = 12
+    t.Font = Enum.Font.GothamMedium
+    t.TextXAlignment = Enum.TextXAlignment.Left
+    t.Parent = head
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 170, 0, 26)
+    btn.Position = UDim2.new(1, -180, 0.5, -13)
+    btn.BackgroundColor3 = BANANA_SIDEBAR
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.TextSize = 12
+    btn.Font = Enum.Font.GothamMedium
+    btn.Text = "None  v"
+    btn.Parent = head
+    addCorner(btn, 6)
+    addStroke(btn, BANANA_CARD_BORDER, 1)
+
+    local list = Instance.new("Frame")
+    list.Size = UDim2.new(1, 0, 0, 0)
+    list.AutomaticSize = Enum.AutomaticSize.Y
+    list.BackgroundColor3 = BANANA_CARD
+    list.LayoutOrder = 2
+    list.Visible = false
+    list.Parent = holder
+    addCorner(list, 6)
+    local ll = Instance.new("UIListLayout")
+    ll.Padding = UDim.new(0, 3)
+    ll.SortOrder = Enum.SortOrder.LayoutOrder
+    ll.Parent = list
+    local lp = Instance.new("UIPadding")
+    lp.PaddingTop, lp.PaddingBottom = UDim.new(0, 4), UDim.new(0, 4)
+    lp.PaddingLeft, lp.PaddingRight = UDim.new(0, 4), UDim.new(0, 4)
+    lp.Parent = list
+
+    local current = "None"
+    local function setCurrent(n)
+        current = n
+        btn.Text = n .. "  v"
+        onPick(n)
+    end
+    local function rebuild()
+        for _, c in ipairs(list:GetChildren()) do
+            if c:IsA("TextButton") then c:Destroy() end
+        end
+        local names = {"None"}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then names[#names + 1] = p.Name end
+        end
+        local present = false
+        for i, n in ipairs(names) do
+            if n == current then present = true end
+            local b = Instance.new("TextButton")
+            b.Size = UDim2.new(1, 0, 0, 24)
+            b.BackgroundColor3 = BANANA_SIDEBAR
+            b.TextColor3 = Color3.fromRGB(235, 235, 240)
+            b.TextSize = 11
+            b.Font = Enum.Font.Gotham
+            b.Text = n
+            b.LayoutOrder = i
+            b.Parent = list
+            addCorner(b, 5)
+            b.MouseButton1Click:Connect(function()
+                list.Visible = false
+                setCurrent(n)
+            end)
+        end
+        if not present and current ~= "None" then setCurrent("None") end
+    end
+    btn.MouseButton1Click:Connect(function()
+        list.Visible = not list.Visible
+        if list.Visible then rebuild() end
+    end)
+    return {refresh = rebuild, get = function() return current end}
+end
+
+-- =========================================================
+-- TAB ESP (UI)
+-- =========================================================
+local espPage = createTab("ESP", "E", false)
+pcall(function() tabs["ESP"].Button.LayoutOrder = 9 end)
+
+mkSection(espPage, "Player ESP", 0)
+createToggleFeature(espPage, "ESPPlayersToggle", "ESP Players", "Show other players with tracer line, outline box, name and distance", 1, false, function(state)
+    ESP.enabled = state
+    if not state then espClearAll() end
+end)
+createToggleFeature(espPage, "ESPTracersToggle", "Tracers", "Line from the top of the screen to each player", 2, true, function(state)
+    ESP.tracers = state
+    espClearAll()
+end)
+createToggleFeature(espPage, "ESPBoxToggle", "Box Outline", "White/black frame and see-through highlight around players", 3, true, function(state)
+    ESP.boxes = state
+    espClearAll()
+end)
+createToggleFeature(espPage, "ESPNamesToggle", "Show Names", "Show player name and distance", 4, true, function(state)
+    ESP.names = state
+    espClearAll()
+end)
+createInputFeature(espPage, "Max Distance", ESP.maxDistance, 5, function(val)
+    ESP.maxDistance = math.clamp(math.floor(tonumber(val) or 4000), 100, 10000)
+end)
+
+mkSection(espPage, "Fruit ESP", 10)
+createToggleFeature(espPage, "ESPFruitsToggle", "ESP Fruits", "Show Devil Fruits that spawned on the map with distance", 11, false, function(state)
+    if _G.MHFruitEsp then _G.MHFruitEsp.enabled = state end
+    if not state and _G.MHFruitEspClear then _G.MHFruitEspClear() end
+end)
+
+mkSection(espPage, "Player PVP", 20)
+_G.SelectPlayerPVP = "None"
+local pvpDrop = mkPlayerDropdown(espPage, "Select Player PVP", 21, function(name)
+    _G.SelectPlayerPVP = name
+end)
+mkActionButton(espPage, "Refresh Player", "Click", 22, function()
+    pvpDrop.refresh()
+    _G.SelectPlayerPVP = pvpDrop.get()
+end)
+mkActionButton(espPage, "Teleport Player", "Click", 23, function()
+    local name = pvpDrop.get()
+    if not name or name == "None" or name == "" then return end
+    local target = Players:FindFirstChild(name)
+    if not target then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Name:lower() == name:lower() then target = plr break end
+        end
+    end
+    if not target then pvpDrop.refresh() return end
+    local troot = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+    local myRoot = getPlayerRoot()
+    if not troot or not myRoot then return end
+
+    pcall(function() LocalPlayer:RequestStreamAroundAsync(troot.Position) end)
+    pcall(cancelFarmTween)
+    local dest = troot.CFrame * CFrame.new(0, 3, 0)
+    local dist = (myRoot.Position - dest.Position).Magnitude
+    local spd = math.clamp(tonumber(flySpeed) or 190, 60, 350)
+    if dist > 10 then
+        local duration = dist / spd
+        local tw = TweenService:Create(myRoot, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = dest})
+        tw:Play()
+        local t0 = tick()
+        while tw.PlaybackState == Enum.PlaybackState.Playing and tick() - t0 < duration + (tw.__MHPortalRouted and 30 or 2) do
+            if not target.Parent or not (target.Character and target.Character:FindFirstChild("HumanoidRootPart")) then break end
+            task.wait()
+        end
+        if tw.PlaybackState == Enum.PlaybackState.Playing then pcall(function() tw:Cancel() end) end
+    end
+    task.wait(0.15)
+    myRoot = getPlayerRoot()
+    troot = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+    if myRoot and troot and (myRoot.Position - troot.Position).Magnitude > 25 then
+        myRoot.CFrame = troot.CFrame * CFrame.new(0, 4, 3)
+        myRoot.AssemblyLinearVelocity = Vector3.zero
+    end
+end)
+end)()
+
 
 _G.MinhHubReady = true
