@@ -113,7 +113,7 @@ do
             local speed = math.clamp(dist0 / math.max(info.Time, 0.05), 40, 600)
 
             -- Shared route hook: Auto Level/Bones/Cake/Boss/Material/Chest,
-            -- raid, Pirate Raid and melee movement all use this same tween layer.
+            -- Pirate Raid and melee movement all use this same tween layer.
             -- The controller only returns a route when the current and target islands
             -- are connected by a portal that has been found and appears active.
             local portalAPI = Q and Q.ThirdSeaPortals
@@ -269,14 +269,12 @@ end
 -- XỬ LÝ RESET TRẠNG THÁI KHI NHÂN VẬT CHẾT / HỒI SINH
 local currentFlyTween = nil
 local targetEnemy     = nil
-local currentRaidTween = nil
+local currentMoveTween = nil
 -- CẤU HÌNH & TRẠNG THÁI
 local autoAfkEnabled          = true
 local autoFarmEnabled         = false
 local autoQuestEnabled        = true  -- Tự động nhận Quest khi bật Auto Farm
 local autoFarmMaterialEnabled = false
-local bringMobsEnabled        = true
-local maxBringCount           = 6
 local fastAttackEnabled       = true
 local maxAttackTargets        = 2     -- số quái Fast Attack đánh cùng lúc
 local EH = {
@@ -397,13 +395,6 @@ local materialData = {
     },
 }
 
--- CẤU HÌNH AUTO RAID & LAW RAID
-_G.SelectChip   = "Flame"
-_G.AutoBuyChip  = false
-_G.StartRaid    = false
-_G.Dungeon      = false
-_G.AutoLawRaid  = false
-
 -- CẤU HÌNH AUTO PICKUP FRUIT (nhặt Trái Ác Quỷ rơi trên map)
 _G.AutoPickupFruit        = false
 _G.FruitPickupBusy        = false     -- true khi đang bay đi nhặt (các vòng farm khác tạm dừng)
@@ -420,18 +411,11 @@ _G.PirateRaidSpeed     = 300     -- tốc độ bay thẳng tới hải tặc (s
 _G.PirateRaidAutoTravel = true   -- nghe thông báo "Pirates have been spotted..." rồi bay sẵn tới lâu đài
 _G.PirateRaidDebug     = true
 _G.MinhHubThirdSeaPortalStatus = "Chưa quét portal Sea 3" -- cập nhật trạng thái mở/khóa khi các chức năng cần di chuyển
-_G.RaidKillAura = true   -- Kill Aura khi farm Raid ở đảo 4-5
-_G.RaidKillAuraIsland = 4  -- từ đảo này trở đi dùng Kill Aura
-_G.RaidKillAuraReset = true  -- true: reset (đặt máu = 0 + BreakJoints) quái Raid; false: chỉ gom & đánh
 
-local autoRaidEnabled       = false
-local autoBuyChipEnabled    = false
-local autoStartRaidEnabled  = false
-local selectedRaidChip      = "Flame"
 
 local farmDistanceHeight    = 20
 local flySpeed              = 190 -- tốc độ bay mặc định 190 studs/giây
-local bringRadius           = 250
+_G.MHFarmType = (_G.MHFarmType == "Behind" or _G.MHFarmType == "Below") and _G.MHFarmType or "Above"
 local selectedWeapon        = "Melee"
 local weaponTypes           = {"Melee", "Sword", "Blox Fruit", "Gun"}
 local selectedFarmTarget    = "Auto Level"
@@ -447,7 +431,7 @@ end
 -- keepGoing (tuỳ chọn): hàm trả về false thì dừng bay NGAY (vd khi người dùng tắt chức năng)
 local function stopAllFlying()
     cancelFarmTween()
-    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+    if currentMoveTween then pcall(function() currentMoveTween:Cancel() end); currentMoveTween = nil end
     pcall(function()
         local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         if hrp then
@@ -465,12 +449,12 @@ local function flyTo(targetCFrame, speed, keepGoing)
     local distance = (hrp.Position - targetCFrame.Position).Magnitude
 
     cancelFarmTween() -- tránh 2 tween tranh nhau điều khiển nhân vật
-    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+    if currentMoveTween then pcall(function() currentMoveTween:Cancel() end); currentMoveTween = nil end
 
     if distance > 10 then
         local duration = distance / spd
         local tw = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = targetCFrame})
-        currentRaidTween = tw
+        currentMoveTween = tw
         tw:Play()
         local t0 = tick()
         -- chờ có giới hạn thời gian thay vì Completed:Wait() (dễ treo vĩnh viễn)
@@ -479,7 +463,7 @@ local function flyTo(targetCFrame, speed, keepGoing)
             if keepGoing and not keepGoing() then break end
             task.wait()
         end
-        if currentRaidTween == tw then currentRaidTween = nil end
+        if currentMoveTween == tw then currentMoveTween = nil end
         if tw.PlaybackState == Enum.PlaybackState.Playing then tw:Cancel() end
     else
         hrp.CFrame = targetCFrame
@@ -563,11 +547,6 @@ local bossSpawnLocations = {
 if selectedBossTarget == "" or selectedBossTarget == nil then
     selectedBossTarget = (seaBosses[currentSeaIndex] or {})[1] or "None"
 end
-
-local raidChipsList = {
-    "Flame", "Ice", "Quake", "Light", "Dark", 
-    "Spider", "Magma", "Buddha", "Sand", "Dough", "Phoenix"
-}
 
 -- =========================================================--
 --              HỆ THỐNG DỮ LIỆU AUTO QUEST                 --
@@ -788,8 +767,8 @@ Q = {
     QUEST_DEBUG = true,          -- in log [Quest] ra console (F9)
     QUEST_HIDE_GRACE = 0.5,      -- quest vừa xong -> chờ rồi nhận quest mới
     QUEST_LOST_WAIT = 10,        -- GUI tắt khi CHƯA đánh đủ -> chờ lâu hơn
-    QUEST_RETRY_DELAY = 4,       -- tối thiểu giữa 2 lần gọi StartQuest
-    QUEST_RESPAWN_WAIT = 5,      -- chờ GUI load lại sau khi hồi sinh
+    QUEST_RETRY_DELAY = 2,       -- tối thiểu giữa 2 lần gọi StartQuest
+    QUEST_RESPAWN_WAIT = 3,      -- chờ GUI load lại sau khi hồi sinh
     QUEST_DEFAULT_KILLS = 8,     -- số quái mặc định khi không đọc được tiến độ (chế độ dự phòng)
     QUEST_MAX_TIME = 240,        -- chế độ dự phòng: tối đa bao lâu coi là còn quest
     questAttempts = 0, lastQuestAttempt = 0, questGiveUpUntil = 0,
@@ -815,10 +794,15 @@ local function getCommF()
 end
 
 -- Chuẩn hoá tên quái: bỏ "[Lv. x]", gộp chính tả "Possessed/Posessed"
+Q._normMemo = Q._normMemo or {}
 function Q.normMob(n)
-    local s = string.lower(tostring(n))
+    local key = tostring(n)
+    local hit = Q._normMemo[key]
+    if hit then return hit end
+    local s = string.lower(key)
     s = string.gsub(s, "%s*%[.-%]%s*$", "")
     s = string.gsub(s, "possessed", "posessed")
+    Q._normMemo[key] = s
     return s
 end
 
@@ -975,7 +959,7 @@ function Q.flyToUnderwaterExit(hrp)
             or (currentFlyTween and currentFlyTween.PlaybackState ~= Enum.PlaybackState.Playing)
         if needNew then
             if currentFlyTween then pcall(function() currentFlyTween:Cancel() end) end
-            if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+            if currentMoveTween then pcall(function() currentMoveTween:Cancel() end); currentMoveTween = nil end
             Q.flyingToExit = true
             local duration = math.max(dist / exitSpeed, 0.05)
             local tw = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = exitCF})
@@ -1339,7 +1323,7 @@ end
 -- =========================================================
 -- SEA 3 SMART PORTAL ROUTER
 -- Improved: verify the local entry before flying to it, recheck cached state, confirm
--- each teleport, rescan at intermediate hubs, and allow Raid flight time for routed trips.
+-- each teleport, rescan at intermediate hubs, and allow extra time for routed trips.
 -- Tuyến hỗ trợ:
 --   Castle on the Sea <-> Mansion / Floating Turtle
 --   Castle on the Sea <-> Hydra Island
@@ -2235,8 +2219,6 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
                             return currentRoot ~= nil and (
                                 autoFarmEnabled
                                 or autoFarmMaterialEnabled
-                                or autoRaidEnabled
-                                or _G.Dungeon == true
                                 or autoChestEnabled
                                 or _G.FruitPickupBusy == true
                                 or _G.AutoFarm == true
@@ -2265,7 +2247,7 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
             end
 
             -- THOÁT Thuyền Ma: bay tới cửa thoát (922.90, 128.40, 32841.96) trước, tới sát mới gọi requestEntrance.
-            -- Áp dụng chung cho: mua melee, farm nguyên liệu, farm boss, auto chest, start raid, nhặt trái.
+            -- Áp dụng chung cho: mua melee, farm nguyên liệu, farm boss, auto chest và nhặt trái.
             if direction == "exit" then
                 local liveChar = LocalPlayer.Character
                 local liveRoot = liveChar and liveChar:FindFirstChild("HumanoidRootPart")
@@ -2283,11 +2265,6 @@ function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
                             return currentRoot ~= nil and (
                                 autoFarmEnabled
                                 or autoFarmMaterialEnabled
-                                or autoRaidEnabled
-                                or autoStartRaidEnabled
-                                or _G.StartRaid == true
-                                or _G.AutoBuyChip == true
-                                or _G.Dungeon == true
                                 or autoChestEnabled
                                 or _G.FruitPickupBusy == true
                                 or _G.AutoPickupFruit == true
@@ -3318,6 +3295,61 @@ do
 end
 
 local MH = { W = 640, H = 370, HEAD = 30, SIDE = 190 }
+-- [FIX MẤT HÌNH ICON] Font Gotham của Roblox không có nhiều ký tự symbol/emoji (♛ ☄ ✦ ▣ ⚙ ◉ ▤ ✕ ▢ ▼ ▲ ✓ □ 🔥 👑 ...)
+-- nên chúng hiện thành ô trống hoặc mất hẳn. Bộ lọc này đổi các ký tự thay thế bằng ASCII,
+-- bỏ emoji còn lại, và giữ nguyên chữ tiếng Việt. Áp dụng cho mọi TextLabel/TextButton trong menu,
+-- kể cả khi nội dung đổi sau này.
+MH.glyphMap = {
+    ["✅"] = "(OK)", ["❌"] = "(X)", ["⚠"] = "(!)", ["⏳"] = "(...)",
+    ["✓"] = "[x]", ["✔"] = "[x]", ["□"] = "[ ]", ["▢"] = "[]",
+    ["✕"] = "X", ["✖"] = "X", ["▼"] = "v", ["▲"] = "^", ["▪"] = "-",
+    ["→"] = "->", ["≥"] = ">=", ["█"] = "#", ["░"] = "-",
+}
+MH.glyphHooked = setmetatable({}, {__mode = "k"})
+
+function MH.glyphFixText(s)
+    if type(s) ~= "string" or not string.find(s, "[\226\227\240\239]") then return s end
+    local ok, out = pcall(function()
+        local parts, changed = {}, false
+        for _, cp in utf8.codes(s) do
+            local ch = utf8.char(cp)
+            if (cp >= 0x2190 and cp <= 0x2BFF) or (cp >= 0x1F000 and cp <= 0x1FAFF)
+                or cp == 0xFE0F or cp == 0x200D then
+                changed = true
+                parts[#parts + 1] = MH.glyphMap[ch] or ""
+            else
+                parts[#parts + 1] = ch
+            end
+        end
+        if not changed then return s end
+        local r = table.concat(parts)
+        r = string.gsub(r, "%s+", " ")
+        r = string.gsub(r, "^%s+", "")
+        r = string.gsub(r, "%s+$", "")
+        return r
+    end)
+    if ok and out then return out end
+    return s
+end
+
+function MH.glyphFixObj(obj)
+    if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) then return end
+    if not MH.glyphHooked[obj] then
+        MH.glyphHooked[obj] = true
+        obj:GetPropertyChangedSignal("Text"):Connect(function()
+            local t = obj.Text
+            local f = MH.glyphFixText(t)
+            if f ~= t then obj.Text = f end
+        end)
+    end
+    local t = obj.Text
+    local f = MH.glyphFixText(t)
+    if f ~= t then obj.Text = f end
+end
+
+-- Gắn bộ lọc cho menu (kể cả phần tử đã có sẵn lẫn phần tử tạo sau này)
+for _, d in ipairs(screenGui:GetDescendants()) do MH.glyphFixObj(d) end
+screenGui.DescendantAdded:Connect(MH.glyphFixObj)
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
@@ -3562,7 +3594,7 @@ pagesFolder.Parent = mainFrame
 
 local tabs = {}
 local function createTab(tabName, iconText, isDefault)
-    local tabLabel = ({Farm = "Farming", Boss = "Stack Farming", Raid = "Fruit and Raid, Dungeon", Gacha = "Farming Other", Shop = "Shop", Config = "Setting Farm", ESP = "LocalPlayer", Skills = "Hold and Select Skill", Status = "Status And Server"})[tabName] or tabName
+    local tabLabel = ({Farm = "Farming", Boss = "Stack Farming", Gacha = "Farming Other", Shop = "Shop", Config = "Setting Farm", Skills = "Hold and Select Skill", Status = "Status And Server"})[tabName] or tabName
     local tabBtn = Instance.new("TextButton")
     tabBtn.Size = UDim2.new(1, -20, 0, 28)
     tabBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -3582,12 +3614,12 @@ local function createTab(tabName, iconText, isDefault)
 
     -- biểu tượng đơn sắc bên trái tên tab
     do
-        local iconMap = {Farm = "M", Boss = "♛", Raid = "☄", Gacha = "✦", Shop = "▣", Config = "⚙", ESP = "◉", Status = "▤"}
+        local iconMap = {Farm = "M", Boss = "B", Gacha = "G", Shop = "S", Config = "C", Status = "T"}
         local ic = Instance.new("TextLabel")
         ic.Size = UDim2.new(0, 22, 1, 0)
         ic.Position = UDim2.new(0, -26, 0, 0)
         ic.BackgroundTransparency = 1
-        ic.Text = iconMap[tabName] or "▪"
+        ic.Text = iconMap[tabName] or "-"
         ic.TextColor3 = BANANA_YELLOW
         ic.TextSize = 14
         ic.Font = Enum.Font.GothamBold
@@ -3670,7 +3702,6 @@ end
 
 local farmPage     = createTab("Farm", "⚔️", true)
 local bossPage     = createTab("Boss", "👑", false)
-local raidPage     = createTab("Raid", "🔥", false)
 local gachaPage    = createTab("Gacha", "🎲", false)
 local shopPage     = createTab("Shop", "🛒", false)
 local settingsPage = createTab("Config", "⚙️", false)
@@ -3687,11 +3718,10 @@ do
         {"Items", "Vật phẩm"},
         {"Farm Settings", "Cài đặt Farm"},
         {"Config", "Cài đặt"},
-        {"Raid", "Đột kích"},
         {"Shop", "Cửa hàng"},
         {"Status", "Trạng thái"},
         {"Weapon & Distance", "Vũ khí & Khoảng cách"},
-        {"Fast Attack & Bring Mob", "Đánh nhanh & Gom quái"},
+        {"Fast Attack", "Đánh nhanh"},
         {"Haki & Race", "Haki & Tộc"},
         {"Misc", "Khác"},
         {"Redeem Code", "Đổi Code"},
@@ -3712,17 +3742,11 @@ do
         {"Auto Farm Material", "Tự động farm nguyên liệu"},
         {"Auto Farm Boss", "Tự động farm Boss"},
         {"Auto Elite Hunter", "Săn Elite tự động"},
-        {"Auto Buy Chip", "Tự động mua Chip"},
-        {"Auto Start Raid", "Tự động bắt đầu Raid"},
-        {"Auto Raid", "Tự động Raid"},
-        {"Raid Kill Aura", "Aura diệt quái Raid"},
-        {"Auto Law Raid", "Tự động Raid Law"},
         {"Auto Farm Chest", "Tự động farm rương"},
         {"Auto Random Bones", "Tự động đổi Bones"},
         {"Auto Store Fruit", "Tự động cất Trái"},
         {"Auto Collect Fruit", "Tự động nhặt Trái"},
         {"Auto Buy Random Fruit", "Tự động mua Trái ngẫu nhiên"},
-        {"Bring Mob", "Gom quái"},
         {"Fast Attack", "Đánh nhanh"},
         {"Auto Buso Haki", "Tự động Haki Vũ Trang"},
         {"Auto Observation Haki", "Tự động Haki Quan Sát"},
@@ -3732,10 +3756,6 @@ do
         {"Anti AFK", "Chống AFK"},
         {"Fast Attack Players", "Đánh nhanh người chơi"},
         {"Auto Fast Attack", "Tự động đánh nhanh"},
-        {"ESP Player", "ESP người chơi"},
-        {"ESP Fruit", "ESP Trái ác quỷ"},
-        {"ESP Island", "ESP đảo"},
-        {"ESP Highlight", "ESP viền sáng"},
         {"Enter code (optional)", "Nhập code (tuỳ chọn)"},
         {"Leave blank = redeem all", "Để trống = nhập tất cả"},
         {"Click to redeem codes", "Nhấn Click để nhập code"},
@@ -3794,14 +3814,8 @@ do
         {"Talking to drip_mama to summon Dough King", "Đang nói chuyện với drip_mama để gọi Dough King"},
         {"Sweet Crafter NPC not found (Chocolate Land)", "Không tìm thấy NPC Sweet Crafter (Chocolate Land)"},
         {"drip_mama NPC not found", "Không thấy NPC drip_mama"},
-        {"Special Microchip received", "Đã nhận Special Microchip"},
-        {"No Special Microchip", "Chưa có Special Microchip"},
-        {"Reached the Raid room", "Đã tới phòng Raid"},
-        {"Raid started", "Raid đã bắt đầu"},
-        {"Raid completed", "Raid hoàn thành"},
         {"Fighting Tyrant of the Skies", "Đang đánh Tyrant of the Skies"},
         {"Tyrant of the Skies defeated", "Đã hạ Tyrant of the Skies"},
-        {"Yielding to Raid / fruit collection", "Đang nhường cho Raid / nhặt trái"},
         {"Fighting pirates", "Đang đánh hải tặc"},
     }
 
@@ -3813,17 +3827,11 @@ do
         {"Bay đến và diệt quái rớt nguyên liệu chọn", "Fly to and defeat mobs that drop the selected material"},
         {"Tự động bay đến vị trí & hạ gục Boss đã chọn", "Automatically travel to and defeat the selected Boss"},
         {"Tự nhận nhiệm vụ Elite & hạ Diablo / Urban / Deandre (Sea 3)", "Automatically accept Elite quests and defeat Diablo / Urban / Deandre (Sea 3)"},
-        {"Tự động mua Chip Raid đã chọn", "Automatically buy the selected Raid Chip"},
-        {"Tự động nhấn nút bắt đầu phòng Raid", "Automatically press the Raid start button"},
-        {"Tự động bay diệt quái & bay qua các đảo Raid", "Automatically fly to defeat mobs and travel between Raid islands"},
-        {"Đảo 4 & 5: gom toàn bộ quái Raid rồi RESET (giết) hết cùng lúc", "Islands 4 & 5: gather all Raid mobs and reset (kill) them together"},
-        {"Tự động đánh Boss Order (Law)", "Automatically fight the Order (Law) Boss"},
-        {"Nhặt rương khi các tác vụ ưu tiên cao hơn đang rảnh; tự tiếp tục sau khi farm/Raid xong", "Collect chests when higher-priority tasks are idle; resume after farming/Raid finishes"},
+        {"Nhặt rương khi các tác vụ ưu tiên cao hơn đang rảnh; tự tiếp tục sau khi farm xong", "Collect chests when higher-priority tasks are idle; resume after farming finishes"},
         {"Tự động dùng 50 Bones đổi quà ngẫu nhiên tại Death King", "Automatically spend 50 Bones for a random reward at Death King"},
         {"Tự động cất tất cả Trái Ác Quỷ trong kho đồ (Backpack) vào rương", "Automatically store all Devil Fruits from the Backpack into the chest"},
         {"Tự động bay tới nhặt Trái Ác Quỷ rơi trên map (nên bật kèm Auto Store Fruit)", "Automatically fly to collect dropped Devil Fruits (use with Auto Store Fruit)"},
         {"Thử mua từ xa; nếu server từ chối sẽ tự bay tới Zioles bấm mua. Game giới hạn 2 giờ/lần, cần Lv50+ - nên bật kèm Auto Store Fruit", "Try remote purchase; if rejected, fly to Zioles and buy. Limited to once every 2 hours, Lv. 50+ required; use with Auto Store Fruit"},
-        {"Gom quái xung quanh về 1 điểm", "Gather nearby mobs into one spot"},
         {"Đánh siêu nhanh không delay cho cả Cận chiến, Kiếm & Trái ác quỷ", "Very fast, no-delay attacks for Melee, Sword, and Blox Fruit"},
         {"Tự động kích hoạt Haki Vũ Trang", "Automatically activate Armament Haki"},
         {"Tự động bật Haki Quan Sát / Instinct (Phím E)", "Automatically activate Observation Haki / Instinct (E key)"},
@@ -3871,7 +3879,6 @@ do
         {"Đảo Bí Ẩn", "Mirage Island"},
         {"Đang nhặt trái ác quỷ", "Collecting Devil Fruits"},
         {"Đang đánh Pirate Raid", "Fighting the Pirate Raid"},
-        {"Đang chạy Raid", "Running the Raid"},
         {"Đang farm Chest", "Collecting chests"},
         {"Không farm gì (tất cả đang tắt)", "No farming task running (all features are disabled)"},
         {"Đang farm:", "Farming:"},
@@ -4896,11 +4903,8 @@ createToggleFeature(farmPage, "AutoFarmTargetToggle", "Auto Farm", "Automaticall
     if state then
         if toggleUpdateFuncs["AutoFarmMaterialToggle"] then toggleUpdateFuncs["AutoFarmMaterialToggle"](false) end
         if toggleUpdateFuncs["AutoFarmBossToggle"] then toggleUpdateFuncs["AutoFarmBossToggle"](false) end
-        if toggleUpdateFuncs["AutoRaidToggle"] then toggleUpdateFuncs["AutoRaidToggle"](false) end
         -- FIX: toggleUpdateFuncs chỉ đổi hình ô tick, phải tự tắt biến thật để không chạy chồng chéo.
         autoFarmMaterialEnabled = false
-        autoRaidEnabled = false
-        _G.Dungeon = false
     end
 end)
 
@@ -5045,10 +5049,7 @@ createToggleFeature(farmPage, "AutoFarmMaterialToggle", "Auto Farm Material", "F
         currentMatPointIndex = 1
         if toggleUpdateFuncs["AutoFarmTargetToggle"] then toggleUpdateFuncs["AutoFarmTargetToggle"](false) end
         if toggleUpdateFuncs["AutoFarmBossToggle"] then toggleUpdateFuncs["AutoFarmBossToggle"](false) end
-        if toggleUpdateFuncs["AutoRaidToggle"] then toggleUpdateFuncs["AutoRaidToggle"](false) end
         autoFarmEnabled = false
-        autoRaidEnabled = false
-        _G.Dungeon = false
     end
 end)
 
@@ -5181,10 +5182,7 @@ createToggleFeature(bossPage, "AutoFarmBossToggle", "Auto Farm Boss", "Automatic
         selectedFarmTarget = "Farm Boss"
         if toggleUpdateFuncs["AutoFarmTargetToggle"] then toggleUpdateFuncs["AutoFarmTargetToggle"](false) end
         if toggleUpdateFuncs["AutoFarmMaterialToggle"] then toggleUpdateFuncs["AutoFarmMaterialToggle"](false) end
-        if toggleUpdateFuncs["AutoRaidToggle"] then toggleUpdateFuncs["AutoRaidToggle"](false) end
         autoFarmMaterialEnabled = false
-        autoRaidEnabled = false
-        _G.Dungeon = false
         autoFarmEnabled = true
     else
         autoFarmEnabled = false
@@ -5205,11 +5203,8 @@ createToggleFeature(bossPage, "AutoEliteHunterToggle", "Auto Elite Hunter", "Aut
         if toggleUpdateFuncs["AutoFarmTargetToggle"] then toggleUpdateFuncs["AutoFarmTargetToggle"](false) end
         if toggleUpdateFuncs["AutoFarmMaterialToggle"] then toggleUpdateFuncs["AutoFarmMaterialToggle"](false) end
         if toggleUpdateFuncs["AutoFarmBossToggle"] then toggleUpdateFuncs["AutoFarmBossToggle"](false) end
-        if toggleUpdateFuncs["AutoRaidToggle"] then toggleUpdateFuncs["AutoRaidToggle"](false) end
         autoFarmEnabled = false
         autoFarmMaterialEnabled = false
-        autoRaidEnabled = false
-        _G.Dungeon = false
         _G.EliteHunter = true
     else
         _G.EliteHunter = false
@@ -5222,13 +5217,11 @@ end)
 
 -- [MỚI] Tab Boss: công tắc cho logic Tyrant of the Skies (Sea 3) vốn đã có sẵn nhưng chưa có nút bật/tắt.
 function TY.exclusive()
-    for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoRaidToggle", "AutoEliteHunterToggle"}) do
+    for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle"}) do
         if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
     end
     autoFarmEnabled = false
     autoFarmMaterialEnabled = false
-    autoRaidEnabled = false
-    _G.Dungeon = false
     _G.EliteHunter = false
     _G.EliteBusy = false
 end
@@ -5268,217 +5261,16 @@ if World3 then
 end
 
 
--- TAB RAID CONTENT
-local raidFrame = Instance.new("Frame")
-raidFrame.Size = UDim2.new(1, 0, 0, 204)
-raidFrame.BackgroundColor3 = BANANA_CARD
-raidFrame.LayoutOrder = 1
-raidFrame.Parent = raidPage
-addCorner(raidFrame, 8)
-addStroke(raidFrame, BANANA_CARD_BORDER, 1.2)
-
-local raidTitle = Instance.new("TextLabel")
-raidTitle.Size = UDim2.new(1, -24, 0, 32)
-raidTitle.Position = UDim2.new(0, 12, 0, 4)
-raidTitle.BackgroundTransparency = 1
-raidTitle.Text = "🔥 Select Raid Chip: " .. selectedRaidChip
-raidTitle.TextColor3 = Color3.fromRGB(255, 120, 0)
-raidTitle.TextSize = 12
-raidTitle.Font = Enum.Font.GothamBold
-raidTitle.TextXAlignment = Enum.TextXAlignment.Left
-raidTitle.Parent = raidFrame
-
-local raidListScroll = Instance.new("ScrollingFrame")
-raidListScroll.Size = UDim2.new(1, -20, 0, 134)
-raidListScroll.Position = UDim2.new(0, 10, 0, 36)
-raidListScroll.BackgroundTransparency = 1
-raidListScroll.BorderSizePixel = 0
-raidListScroll.ScrollBarThickness = 3
-raidListScroll.ScrollBarImageColor3 = BANANA_YELLOW
-raidListScroll.Parent = raidFrame
-
-local raidListLayout = Instance.new("UIListLayout")
-raidListLayout.Parent = raidListScroll
-raidListLayout.SortOrder = Enum.SortOrder.LayoutOrder
-raidListLayout.Padding = UDim.new(0, 5)
-
-local chipBtns = {}
-for idx, chipName in ipairs(raidChipsList) do
-    local cBtn = Instance.new("TextButton")
-    cBtn.Size = UDim2.new(1, -6, 0, 28)
-    cBtn.Text = "     " .. chipName .. " Chip"
-    cBtn.TextXAlignment = Enum.TextXAlignment.Left
-    cBtn.Font = Enum.Font.Gotham
-    cBtn.TextSize = 11
-    cBtn.LayoutOrder = idx
-    cBtn.Parent = raidListScroll
-    addCorner(cBtn, 6)
-
-    if chipName == selectedRaidChip then
-        cBtn.BackgroundColor3 = BANANA_YELLOW
-        cBtn.TextColor3 = BANANA_TEXT_ON
-    else
-        cBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-        cBtn.TextColor3 = Color3.fromRGB(160, 160, 170)
-    end
-
-    cBtn.MouseButton1Click:Connect(function()
-        selectedRaidChip = chipName
-        _G.SelectChip = chipName
-        raidTitle.Text = "🔥 Select Raid Chip: " .. selectedRaidChip
-        for name, btn in pairs(chipBtns) do
-            if name == selectedRaidChip then
-                btn.BackgroundColor3 = BANANA_YELLOW
-                btn.TextColor3 = BANANA_TEXT_ON
-            else
-                btn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-                btn.TextColor3 = Color3.fromRGB(160, 160, 170)
-            end
-        end
-    end)
-    chipBtns[chipName] = cBtn
-end
-raidListScroll.CanvasSize = UDim2.new(0, 0, 0, #raidChipsList * 32)
-
-createToggleFeature(raidPage, "AutoBuyChipToggle", "Auto Buy Chip", "Automatically buy the selected Raid Chip", 2, autoBuyChipEnabled, function(state)
-    autoBuyChipEnabled = state
-    _G.AutoBuyChip = state
-end)
-
-createToggleFeature(raidPage, "AutoStartRaidToggle", "Auto Start Raid", "Automatically press the Raid start button", 3, autoStartRaidEnabled, function(state)
-    autoStartRaidEnabled = state
-    _G.StartRaid = state
-end)
-
-createToggleFeature(raidPage, "AutoRaidToggle", "Auto Raid", "Automatically defeat mobs and travel between Raid islands (does not force Buy Chip / Start Raid)", 4, autoRaidEnabled, function(state)
-    autoRaidEnabled = state
-    _G.Dungeon = state
-    -- Không tự bật/tắt Auto Buy Chip và Auto Start Raid: người dùng điều khiển riêng.
-    if state then
-        if toggleUpdateFuncs["AutoFarmTargetToggle"] then toggleUpdateFuncs["AutoFarmTargetToggle"](false) end
-        if toggleUpdateFuncs["AutoFarmMaterialToggle"] then toggleUpdateFuncs["AutoFarmMaterialToggle"](false) end
-        if toggleUpdateFuncs["AutoFarmBossToggle"] then toggleUpdateFuncs["AutoFarmBossToggle"](false) end
-        autoFarmEnabled = false
-        autoFarmMaterialEnabled = false
-        if _G.MHRaidFixed then _G.MHRaidFixed.completed = false end
-    end
-end)
-
-createToggleFeature(raidPage, "RaidKillAuraToggle", "Raid Kill Aura", "Islands 4 and 5: gather and reset all Raid mobs at once", 5, _G.RaidKillAura, function(state)
-    _G.RaidKillAura = state
-end)
-
-if World2 then
-    createToggleFeature(raidPage, "AutoLawRaidToggle", "Auto Law Raid", "Automatically fight the Order (Law) Boss", 6, _G.AutoLawRaid, function(state)
-        _G.AutoLawRaid = state
-        if state then
-            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle"}) do
-                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
-            end
-            autoFarmEnabled = false
-            autoFarmMaterialEnabled = false
-        else
-            targetEnemy = nil
-            stopAllFlying()
-        end
-    end)
-end
-
--- Đã bỏ thanh Farm Height khỏi tab Raid theo yêu cầu.
-
--- =========================================================
---   RAID: AUTO BUY CHIP / AUTO START RAID / AUTO FARM RAID
---   Hỗ trợ Sea 2 + Sea 3 (BẢN FIX)
--- =========================================================
--- ĐÃ FIX:
--- 1) Mua chip: gửi đúng TÊN CHIP server yêu cầu
---    (Spider -> String, Buddha -> Human: Buddha, Phoenix -> Bird: Phoenix).
---    Bỏ lệnh "Check" thừa, không mua thêm chip khi Raid đang chạy.
--- 2) Start Raid: vòng lặp Farm Raid không còn huỷ chuyến bay của Auto Start Raid.
---    Sea 3: requestEntrance (nếu đang ở xa) -> bay tới Boat Castle -> áp sát nút
---    -> click RaidSummon2. Giữ nhân vật lơ lửng khi chờ/click (không rơi xuyên map).
--- 3) Farm Raid: tự trang bị vũ khí (_G.EquipWeapon), bay tới quái gần nhất,
---    xoay vòng các đảo khi chưa có quái. Mọi vòng lặp có pcall để không chết thread.
--- 4) AUTO RAID KIỂU VIDEO (Banana Cat Hub): chọn chip -> tick "Auto Raid" là xong, 1 công tắc làm hết:
---    mua chip -> Start Raid TỪ XA (nhân vật đứng yên, KHÔNG bay tới phòng Raid) -> "Loading map..."
---    -> server tự dịch chuyển vào đảo Raid -> 3-2-1-GO -> diệt quái từng đảo -> xong thì lặp lại.
---    * Start từ xa = bắn click lên nút RaidSummon2 (fireclickdetector). Nếu server không nhận
---      (nút chưa tải / executor không hỗ trợ) thì TỰ ĐỘNG quay về cách cũ: bay tới phòng Raid rồi bấm.
---      Tắt hẳn Start từ xa: _G.RaidRemoteStart = false.
---    * Cửa sổ "Loading map...": từ lúc server nhận chip tới khi Timer Raid hiện, Raid được coi là ĐANG CHẠY
---      -> không mua chip thừa, không Start lần 2, không đánh nhầm quái thường quanh chỗ đứng.
-local RAID_FIXED = {
-    debug = true,
-    buyCooldown = 4,
-    startCooldown = 4,
-    -- Tự retry tìm nút / chip để tránh kẹt khi map load chậm.
-    arrivalDistance = 7,
-    detectorWaitTimeout = 10,
-    clickRetries = 4,
-    islandHeight = 35, -- fallback; vị trí farm thực tế đọc RAID_FIXED.height()
-    lockHeight = 35,   -- bằng độ cao farm thường để Fast Attack luôn trong tầm đánh
-    session = 0,
-    running = false,
-    starting = false,
-    buying = false,
-    flying = false,
-    flightToken = 0,
-    nextBuyAt = 0,
-    nextStartAt = 0,
-    currentIsland = 0,
-    lastStatus = "Idle",
-    activeReason = nil,
-    killAuraActive = false,
-    killAuraRadius = 200,     -- tầm Fast Attack khi Kill Aura
-    killAuraMaxTargets = 15,  -- số quái đánh cùng lúc khi Kill Aura
-    auraConnection = nil,
-    auraHoldCF = nil,
-    auraIsland = 0,
-    auraGroundY = 0,
-    baseReady = false,
-    baseIslands = {},
-    entered = false,      -- đã thật sự vào map Raid (đứng gần đảo Raid) trong lượt Raid này
-    mapRadius = 1200,      -- bán kính (studs) quanh đảo Raid được tính là "đã vào map Raid"
-    flightTween = nil,
-    lockConnection = nil,
-    lockEnemy = nil,
-    noclipConnection = nil,
-    noclipEnabled = false,
-    holdConnection = nil,
-    holdCF = nil,
-    -- ===== AUTO RAID KIỂU VIDEO: Start Raid từ xa + cửa sổ "Loading map..." =====
-    remoteStart = true,       -- Start Raid TỪ XA (không bay tới phòng Raid). Tắt: _G.RaidRemoteStart = false
-    remoteStartTries = 2,     -- số lần bấm từ xa trước khi chuyển sang cách bay tới nút
-    remoteStartWait = 3.5,    -- chờ server nhận chip sau mỗi lần bấm (giây)
-    remoteFails = 0,          -- số lần Start từ xa liên tiếp bị server bỏ qua
-    remoteBlockedUntil = 0,   -- quá 2 lần liên tiếp thất bại -> tạm dùng cách bay tới nút tới mốc này
-    pendingUntil = 0,         -- server đã nhận chip ("Loading map...") -> coi như Raid ĐANG CHẠY tới mốc này
-    pendingWindow = 60,       -- tối đa (giây) từ lúc Start tới lúc Timer Raid hiện (video: ~17s tới "GO!")
-    pendingStartPos = nil,    -- vị trí nhân vật lúc Start (để biết server đã dịch chuyển vào map Raid chưa)
-    pendingStartAt = 0,
-    masterWasOn = false,      -- trạng thái "Auto Raid" ở vòng điều khiển trước (đồng bộ Buy Chip / Start Raid)
-    autoBuyTriggerAt = 0,     -- chống tạo nhiều luồng mua chip khi controller đang chờ
-}
-_G.MHRaidFixed = RAID_FIXED
-
--- Độ cao Raid dùng giá trị nội bộ cố định; không còn phụ thuộc thanh Farm Height của tab khác.
-function RAID_FIXED.height()
-    return math.clamp(tonumber(RAID_FIXED.lockHeight) or 35, 0, 100)
-end
-
-
--- =========================================================
 -- BỘ ĐIỀU PHỐI TÁC VỤ THÔNG MINH (SMART TASK CONTROLLER)
 -- Chỉ cho tác vụ ưu tiên cao hơn chiếm quyền điều khiển ở mỗi lượt.
 -- Các tính năng được bật nhưng phải nhường sẽ giữ trạng thái ON và tự tiếp tục
 -- khi tác vụ ưu tiên cao hơn kết thúc; không tự tắt toggle chỉ vì đang phải chờ.
--- Thứ tự: mua võ > Raid > nhặt trái > Pirate Raid > Elite/Tyrant/Dough
+-- Thứ tự: mua võ > nhặt trái > Pirate Raid > Elite/Tyrant/Dough
 --         > nguyên liệu > Auto Level/Boss > Chest.
 -- =========================================================
 Q.SmartController = Q.SmartController or {}
 Q.SmartController.priorities = {
     melee = 100,
-    raid = 90,
     fruit = 80,
     pirate = 75,
     racev2 = 66,
@@ -5490,7 +5282,6 @@ Q.SmartController.priorities = {
 }
 Q.SmartController.labels = {
     melee = "Mua Fighting Style",
-    raid = "Raid / Start Raid / mua chip",
     fruit = "Nhặt hoặc xử lý trái",
     pirate = "Pirate Raid",
     racev2 = "Nâng Race V2",
@@ -5508,11 +5299,6 @@ function Q.SmartController.resolveSmartTask()
     local name = nil
     if _G.BuyMeleeActive == true or (Q.MeleeShop and Q.MeleeShop.running == true) then
         name = "melee"
-    elseif RAID_FIXED.running == true or RAID_FIXED.starting == true or RAID_FIXED.buying == true
-        or _G.AutoLawRaid == true then
-        -- Chỉ tính là "raid" khi raid thật sự đang chạy; công tắc bật nhưng đang chờ
-        -- không được chặn Auto Farm / Material / Chest.
-        name = "raid"
     elseif _G.FruitPickupBusy == true then
         name = "fruit"
     elseif _G.PirateRaidBusy == true then
@@ -5557,1742 +5343,8 @@ function Q.SmartController.canRun(taskName)
     return taskPriority > (priorities[activeTask] or 0)
 end
 
-do
--- Tên hiển thị trong menu -> tên chip server nhận (thử lần lượt)
-local RAID_CHIP_SERVER_NAMES = {
-    ["Flame"]   = {"Flame"},
-    ["Ice"]     = {"Ice"},
-    ["Quake"]   = {"Quake"},
-    ["Light"]   = {"Light"},
-    ["Dark"]    = {"Dark"},
-    ["Spider"]  = {"String", "Spider"},
-    ["Rumble"]  = {"Rumble"},
-    ["Magma"]   = {"Magma"},
-    ["Buddha"]  = {"Human: Buddha", "Buddha"},
-    ["Sand"]    = {"Sand"},
-    ["Dough"]   = {"Dough"},
-    ["Phoenix"] = {"Bird: Phoenix", "Phoenix"},
-}
-
-local function raidFarmEnabled()
-    return (autoRaidEnabled or _G.Dungeon) and true or false
-end
-
--- Auto Raid KHÔNG tự kéo theo Auto Buy Chip / Auto Start Raid: hai chức năng này
--- chỉ chạy khi chính công tắc của chúng được bật.
-local function raidStartEnabled()
-    return (autoStartRaidEnabled or _G.StartRaid == true or _G.RaidAutoStart == true) and true or false
-end
-
-local function raidBuyEnabled()
-    return (autoBuyChipEnabled or _G.AutoBuyChip == true or _G.RaidAutoBuy == true) and true or false
-end
-
-local function raidLog(...)
-    if RAID_FIXED.debug then
-        print("[RaidFix]", ...)
-    end
-end
-
-local function getPlayerRoot()
-    local char = LocalPlayer.Character
-    return char and char:FindFirstChild("HumanoidRootPart")
-end
-
-local function getCommF()
-    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-    return remotes and remotes:FindFirstChild("CommF_")
-end
-
--- RAID NOCLIP: chỉ áp dụng trong lúc Raid/Start Raid đang điều khiển nhân vật.
-local function setRaidNoclip(state)
-    RAID_FIXED.noclipEnabled = state == true
-
-    if state then
-        if RAID_FIXED.noclipConnection then return end
-
-        RAID_FIXED.noclipConnection = RunService.Stepped:Connect(function()
-            if not RAID_FIXED.noclipEnabled then return end
-
-            local character = LocalPlayer.Character
-            if not character then return end
-
-            -- Chống rơi xuyên map khi noclip (huỷ trọng lực bằng BodyVelocity = 0)
-            local root0 = character:FindFirstChild("HumanoidRootPart")
-            if root0 and not root0:FindFirstChild("BananaAntiFall") then
-                local bv = Instance.new("BodyVelocity")
-                bv.Name = "BananaAntiFall"
-                bv.Velocity = Vector3.zero
-                bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-                bv.Parent = root0
-            end
-
-            for _, part in ipairs(character:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
-                end
-            end
-        end)
-    else
-        pcall(function()
-            local root0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            local bv = root0 and root0:FindFirstChild("BananaAntiFall")
-            if bv then bv:Destroy() end
-        end)
-        if RAID_FIXED.noclipConnection then
-            pcall(function()
-                RAID_FIXED.noclipConnection:Disconnect()
-            end)
-            RAID_FIXED.noclipConnection = nil
-        end
-    end
-end
-
-local function restoreCharacterCollision()
-    local character = LocalPlayer.Character
-    if not character then return end
-
-    for _, part in ipairs(character:GetDescendants()) do
-        if part:IsA("BasePart") then
-            if part.Name == "HumanoidRootPart" or part.CanCollide == false then
-                pcall(function() part.CanCollide = true end)
-            end
-        end
-    end
-end
-
--- GIỮ NHÂN VẬT LƠ LỬNG tại 1 điểm (noclip bật nên nếu không giữ sẽ rơi xuyên map)
-local function setRaidHold(cf)
-    RAID_FIXED.holdCF = cf
-
-    if cf then
-        if RAID_FIXED.holdConnection then return end
-        RAID_FIXED.holdConnection = RunService.Heartbeat:Connect(function()
-            local c = RAID_FIXED.holdCF
-            local hrp = getPlayerRoot()
-            if c and hrp then
-                hrp.CFrame = c
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                hrp.AssemblyAngularVelocity = Vector3.zero
-            end
-        end)
-    else
-        if RAID_FIXED.holdConnection then
-            pcall(function()
-                RAID_FIXED.holdConnection:Disconnect()
-            end)
-            RAID_FIXED.holdConnection = nil
-        end
-    end
-end
-
--- Có Special Microchip trong Backpack / đang cầm trên tay
-local function hasSpecialMicrochip()
-    local function scan(container)
-        if not container then return false end
-        if container:FindFirstChild("Special Microchip") then return true end
-        for _, tool in ipairs(container:GetChildren()) do
-            if tool:IsA("Tool") and string.find(string.lower(tool.Name), "microchip", 1, true) then
-                return true
-            end
-        end
-        return false
-    end
-    return scan(LocalPlayer:FindFirstChild("Backpack")) or scan(LocalPlayer.Character)
-end
-
--- Một số nút Raid không nhận thao tác nếu nhân vật đang cầm Tool.
--- Tạm tháo toàn bộ Tool trước khi mua chip / bấm Start, sau đó Auto Farm sẽ tự equip lại.
-local function unequipRaidTools()
-    pcall(function()
-        local character = LocalPlayer.Character
-        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-        if humanoid then
-            humanoid:UnequipTools()
-        end
-
-        if character then
-            for _, obj in ipairs(character:GetChildren()) do
-                if obj:IsA("Tool") then
-                    obj.Parent = LocalPlayer:FindFirstChild("Backpack") or character
-                end
-            end
-        end
-    end)
-end
-
-local function getRaidTimer()
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
-    local main = pg and pg:FindFirstChild("Main")
-    return main and main:FindFirstChild("Timer")
-end
-
-local function getRaidLocations()
-    local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
-    if not worldOrigin then return nil end
-
-    return worldOrigin:FindFirstChild("Locations")
-        or worldOrigin:FindFirstChild("Locations", true)
-end
-
-local function getRaidIsland(index)
-    local locations = getRaidLocations()
-    if not locations then return nil end
-
-    local name = "Island " .. tostring(index)
-    local isl = locations:FindFirstChild(name) or locations:FindFirstChild(name, true)
-    -- FIX Sea 2: map thường có sẵn các "Island N" tĩnh ở xa. Chỉ nhận đảo Raid thật = đảo nằm gần người chơi
-    -- (map Raid nhỏ gọn); đảo tĩnh ở xa bị bỏ qua nên không làm sai mục tiêu / điều kiện "đã vào map Raid".
-    if isl then
-        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-        local okPv, cf = pcall(function()
-            return isl:IsA("BasePart") and isl.CFrame or isl:GetPivot()
-        end)
-        if hrp and okPv and cf and (cf.Position - hrp.Position).Magnitude > 4500 then
-            return nil
-        end
-    end
-    return isl
-end
-
--- FIX Sea 2: Raid chỉ được coi là "đang chạy" khi Timer thật sự hiện, hoặc xuất hiện "Island N" MỚI
--- (không có sẵn lúc chưa Raid). Chụp baseline các Island có sẵn để không bị báo "Raid đang chạy" giả,
--- vì khi giả thì Auto Buy Chip và Auto Start Raid bị chặn vĩnh viễn.
-local function isRaidActive()
-    local ok, active = pcall(function()
-        local timer = getRaidTimer()
-        local timerOn = timer ~= nil and timer.Visible == true
-
-        -- Raid vừa hoàn thành: giữ cờ completed trong lúc nhân vật vẫn còn ở map Raid,
-        -- kể cả khi Timer biến mất. Chỉ mở lượt mới sau khi đã rời map (thường do hồi sinh).
-        if not timerOn and RAID_FIXED.completed then
-            local stillInRaidMap = false
-            local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                for i = 1, 8 do
-                    local island = getRaidIsland(i)
-                    if island then
-                        local pos
-                        pcall(function()
-                            if island:IsA("BasePart") then
-                                pos = island.Position
-                            else
-                                pos = island:GetPivot().Position
-                            end
-                        end)
-                        if pos and (pos - hrp.Position).Magnitude <= (tonumber(RAID_FIXED.mapRadius) or 1200) then
-                            stillInRaidMap = true
-                            break
-                        end
-                    end
-                end
-            end
-            if not stillInRaidMap then RAID_FIXED.completed = false end
-        end
-        -- Nếu vẫn đứng trong map và người chơi khác kích hoạt Raid mới, Timer mới
-        -- là bằng chứng đủ để mở lại farm, kể cả khi cờ completed của lượt trước còn bật.
-        if RAID_FIXED.completed and timerOn then
-            RAID_FIXED.completed = false
-            RAID_FIXED.entered = false
-            RAID_FIXED.activeSince = nil
-            RAID_FIXED.currentIsland = 0
-            RAID_FIXED.lastStatus = "Phát hiện Raid mới (có thể do người khác kích hoạt) -> tiếp tục farm"
-        end
-        if RAID_FIXED.completed then
-            RAID_FIXED.activeReason = nil
-            RAID_FIXED.activeSince = nil
-            RAID_FIXED.entered = false
-            return false
-        end
-        local locations = getRaidLocations()
-
-        if locations and not timerOn and not RAID_FIXED.baseReady then
-            for i = 1, 8 do
-                local baseIsl = locations:FindFirstChild("Island " .. i)
-                if baseIsl then
-                    RAID_FIXED.baseIslands[i] = baseIsl
-                end
-            end
-            RAID_FIXED.baseReady = true
-        end
-
-        if timerOn then
-            RAID_FIXED.activeReason = "Timer"
-            RAID_FIXED.wasActive = true
-            return true
-        end
-
-        if locations then
-            for i = 1, 8 do
-                local curIsl = locations:FindFirstChild("Island " .. i)
-                local baseInst = RAID_FIXED.baseIslands[i]
-                -- đảo cũ đã biến mất / bị thay bằng đảo mới (Raid mới) -> không còn bị bỏ qua
-                if baseInst and (typeof(baseInst) ~= "Instance" or not baseInst.Parent or baseInst ~= curIsl) then
-                    RAID_FIXED.baseIslands[i] = nil
-                    baseInst = nil
-                end
-                local isl = (not baseInst) and curIsl
-                if isl then
-                    -- FIX: đảo còn sót lại sau Raid (không có Timer / quái / người chơi gần) làm Raid bị báo "đang chạy"
-                    -- vĩnh viễn -> Auto Buy Chip & Auto Start Raid bị chặn. Cần có bằng chứng Raid thật.
-                    local pos
-                    pcall(function() pos = isl:IsA("BasePart") and isl.Position or isl:GetPivot().Position end)
-                    local evidence = false
-                    local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                    if pos and myHrp and (myHrp.Position - pos).Magnitude <= 1200 then evidence = true end
-                    if pos and not evidence then
-                        local ef = workspace:FindFirstChild("Enemies")
-                        if ef then
-                            for _, m in ipairs(ef:GetChildren()) do
-                                local mh = m:FindFirstChild("HumanoidRootPart")
-                                if mh and (mh.Position - pos).Magnitude <= 650 then evidence = true break end
-                            end
-                        end
-                    end
-                    if evidence then
-                        RAID_FIXED.staleSince = nil
-                        RAID_FIXED.wasActive = true
-                        RAID_FIXED.activeReason = "Island " .. i
-                        return true
-                    end
-                    RAID_FIXED.staleSince = RAID_FIXED.staleSince or tick()
-                    if tick() - RAID_FIXED.staleSince > 8 then
-                        RAID_FIXED.baseIslands[i] = isl   -- đảo sót: bỏ qua (theo đúng instance này)
-                        RAID_FIXED.staleSince = nil
-                    else
-                        RAID_FIXED.activeReason = "Island " .. i .. " (chờ xác nhận)"
-                        return true
-                    end
-                end
-            end
-        end
-
-        RAID_FIXED.activeReason = nil
-        RAID_FIXED.activeSince = nil
-        RAID_FIXED.entered = false -- Raid kết thúc -> lượt sau phải vào map lại mới farm
-        -- FIX: đảo còn sót sau raid bị đánh dấu "đảo tĩnh" mãi mãi -> raid sau nhận diện sai. Chụp lại baseline từ đầu.
-        if RAID_FIXED.wasActive then
-            RAID_FIXED.wasActive = false
-            RAID_FIXED.baseIslands = {}
-            RAID_FIXED.baseReady = false
-            RAID_FIXED.staleSince = nil
-            RAID_FIXED.nextStartAt = 0
-            RAID_FIXED.nextBuyAt = 0
-        end
-        return false
-    end)
-    return ok and active == true
-end
-
-local function getPivotPosition(obj)
-    if not obj then return nil end
-    local ok, cf = pcall(function()
-        if obj:IsA("BasePart") then
-            return obj.CFrame
-        end
-        return obj:GetPivot()
-    end)
-    return ok and cf or nil
-end
-
--- FIX: chỉ coi là "đã vào map Raid" khi nhân vật thật sự đứng gần một đảo Raid
--- (server đã dịch chuyển người chơi vào). Trả về: đã vào map?, khoảng cách tới đảo gần nhất.
-local function isInRaidMap()
-    local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp then return false, math.huge end
-
-    local best = math.huge
-    for i = 1, 8 do
-        local cf = getPivotPosition(getRaidIsland(i))
-        if cf then
-            local d = (cf.Position - hrp.Position).Magnitude
-            if d < best then best = d end
-        end
-    end
-    return best <= RAID_FIXED.mapRadius, best
-end
-
-local function cancelRaidFlight()
-    RAID_FIXED.flightToken += 1
-    RAID_FIXED.flying = false
-
-    if RAID_FIXED.flightTween then
-        pcall(function()
-            RAID_FIXED.flightTween:Cancel()
-        end)
-        RAID_FIXED.flightTween = nil
-    end
-
-    local hrp = getPlayerRoot()
-    if hrp then
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end
-end
-
--- Bay một chuyến duy nhất tới mục tiêu. Trả về true nếu tới nơi.
-local function raidFlyTo(targetCFrame, speed, keepGoing)
-    local hrp = getPlayerRoot()
-    if not hrp then return false end
-
-    -- FIX Thuyền Ma (Sea 2): Start Raid / Buy Chip / Farm Raid đang ở trong Thuyền Ma (~922.9, 128.4, 32841.9)
-    -- thì không được tween thẳng ra đảo Raid (cách ~30000 studs, rơi xuyên map / kẹt).
-    -- Dùng chung bộ điều phối cổng Q.enterIfNeeded (bay tới cổng + requestEntrance) để THOÁT thuyền trước.
-    if World2 and Q and Q.enterIfNeeded then
-        local function inCursedShip(pos)
-            return Q.isCursedShipPosition(pos)
-        end
-        local targetInShip = inCursedShip(targetCFrame.Position)
-        local deadline = tick() + 45
-        while tick() < deadline do
-            if keepGoing and not keepGoing() then return false end
-            local root = getPlayerRoot()
-            if not root then return false end
-            if inCursedShip(root.Position) == targetInShip then break end
-
-            local okT, busy = pcall(Q.enterIfNeeded, root, targetCFrame.Position, "raid")
-            if not okT then
-                RAID_FIXED.lastStatus = "Lỗi khi qua cổng Thuyền Ma: " .. tostring(busy)
-                return false
-            end
-            if not busy then break end
-            task.wait(0.3)
-        end
-        hrp = getPlayerRoot()
-        if not hrp then return false end
-        -- Không được tiếp tục tween khoảng cách xa nếu cổng chưa chuyển nhân vật sang đúng phía.
-        if inCursedShip(hrp.Position) ~= targetInShip then
-            RAID_FIXED.lastStatus = "Chưa thoát Thuyền Ma được; tạm dừng bay Raid để tránh kẹt/xuyên map"
-            return false
-        end
-    end
-
-    -- Raid flight dùng cùng tốc độ Farm (đọc flySpeed tại thời điểm bay).
-    local spd = math.clamp(tonumber(speed or flySpeed) or 190, 60, 350)
-
-    setRaidNoclip(true)
-    setRaidHold(nil) -- thôi giữ vị trí cũ để không tranh quyền với Tween
-
-    if RAID_FIXED.flightTween then
-        pcall(function()
-            RAID_FIXED.flightTween:Cancel()
-        end)
-        RAID_FIXED.flightTween = nil
-    end
-
-    RAID_FIXED.flightToken += 1
-    local myToken = RAID_FIXED.flightToken
-    RAID_FIXED.flying = true
-
-    local distance = (hrp.Position - targetCFrame.Position).Magnitude
-    if distance <= RAID_FIXED.arrivalDistance then
-        hrp.CFrame = targetCFrame
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        RAID_FIXED.flying = false
-        return true
-    end
-
-    local duration = math.max(0.12, distance / spd)
-
-    local tween = TweenService:Create(
-        hrp,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
-        {CFrame = targetCFrame}
-    )
-    RAID_FIXED.flightTween = tween
-    tween:Play()
-    -- newFlyTween sets this flag synchronously if it selected a portal route.
-    local deadline = tick() + duration + (tween.__MHPortalRouted and 45 or 3)
-
-    while myToken == RAID_FIXED.flightToken and tick() < deadline do
-        if keepGoing and not keepGoing() then
-            break
-        end
-
-        if not hrp.Parent then
-            break
-        end
-
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-
-        local st = tween.PlaybackState
-        if st == Enum.PlaybackState.Completed or st == Enum.PlaybackState.Cancelled then
-            break
-        end
-
-        RunService.Heartbeat:Wait()
-    end
-
-    local currentRoot = getPlayerRoot()
-    local reached = currentRoot ~= nil
-        and (tween.PlaybackState == Enum.PlaybackState.Completed
-            or (currentRoot.Position - targetCFrame.Position).Magnitude <= 12)
-
-    if tween.PlaybackState == Enum.PlaybackState.Playing then
-        pcall(function()
-            tween:Cancel()
-        end)
-    end
-
-    if myToken == RAID_FIXED.flightToken then
-        currentRoot = getPlayerRoot()
-
-        if currentRoot and reached then
-            currentRoot.CFrame = targetCFrame
-            currentRoot.AssemblyLinearVelocity = Vector3.zero
-            currentRoot.AssemblyAngularVelocity = Vector3.zero
-        end
-
-        RAID_FIXED.flightTween = nil
-        RAID_FIXED.flying = false
-    else
-        return false
-    end
-
-    return reached == true
-end
-
-local function getRaidRoomTarget()
-    if World2 then
-        return CFrame.new(-6438.73535, 250.645355, -4501.50684)
-    elseif World3 then
-        return CFrame.new(
-            -5017.40869, 314.844055, -2823.0127,
-            -0.925743818, 4.48217499e-08, -0.378151238,
-             4.55503146e-09, 1, 1.07377559e-07,
-             0.378151238, 9.7681621e-08, -0.925743818
-        )
-    end
-    return nil
-end
-
-local function findRaidSummonDetector()
-    local map = workspace:FindFirstChild("Map")
-    if not map then return nil end
-
-    -- Ưu tiên chính xác theo từng Sea.
-    local directSummon
-    if World2 then
-        local circle = map:FindFirstChild("CircleIsland")
-        directSummon = circle and circle:FindFirstChild("RaidSummon2")
-    elseif World3 then
-        local boat = map:FindFirstChild("Boat Castle")
-        directSummon = boat and boat:FindFirstChild("RaidSummon2")
-    end
-
-    if directSummon then
-        local button = directSummon:FindFirstChild("Button")
-        local main = button and button:FindFirstChild("Main")
-        local detector = main and main:FindFirstChildOfClass("ClickDetector")
-        if detector then
-            return detector
-        end
-
-        detector = directSummon:FindFirstChildWhichIsA("ClickDetector", true)
-        if detector then return detector end
-    end
-
-    -- Fallback: cấu trúc map có thể thay đổi nhẹ. Chỉ chấp nhận ClickDetector
-    -- có tổ tiên mang tên RaidSummon2 để tránh bấm nhầm nút khác.
-    local scope = (World3 and map:FindFirstChild("Boat Castle"))
-        or (World2 and map:FindFirstChild("CircleIsland"))
-        or map
-
-    if RAID_FIXED._detCache and RAID_FIXED._detCache.Parent then return RAID_FIXED._detCache end
-    if tick() - (RAID_FIXED._detScanAt or 0) < 3 then return nil end   -- không quét map quá 1 lần / 3s
-    RAID_FIXED._detScanAt = tick()
-    for _, obj in ipairs(scope:GetDescendants()) do
-        if obj:IsA("ClickDetector") then
-            local parent = obj.Parent
-            for _ = 1, 8 do
-                if not parent then break end
-                if parent.Name == "RaidSummon2" then
-                    RAID_FIXED._detCache = obj
-                    return obj
-                end
-                parent = parent.Parent
-            end
-        end
-    end
-
-    return nil
-end
-
--- InvokeServer có timeout: nếu server không trả lời thì không bị treo vĩnh viễn
-local function invokeRemote(remote, timeout, ...)
-    local args = table.pack(...)
-    local done, ok, res = false, false, nil
-    _G.MHSpawn(function()
-        ok, res = pcall(function()
-            return remote:InvokeServer(table.unpack(args, 1, args.n))
-        end)
-        done = true
-    end)
-    local deadline = tick() + (timeout or 5)
-    while not done and tick() < deadline do
-        task.wait(0.05)
-    end
-    return done and ok, res
-end
-
-local function prepareRaidRoom()
-    local commF = getCommF()
-    local target = getRaidRoomTarget()
-    if not commF or not target then
-        return false, "Không xác định được phòng Raid"
-    end
-
-    local hrp = getPlayerRoot()
-    if not hrp then
-        return false, "Chưa có nhân vật"
-    end
-
-    -- Quan trọng: bỏ Tool trước khi bấm nút Start Raid.
-    unequipRaidTools()
-    task.wait(0.1)
-
-    -- FIX Sea 2: đảo Raid ở rất xa, nút RaidSummon2 chưa được tải (StreamingEnabled) nên không tìm thấy.
-    -- Yêu cầu server stream map quanh phòng Raid trước khi bay tới.
-    _G.MHSpawn(function()
-        pcall(function() LocalPlayer:RequestStreamAroundAsync(target.Position) end)
-    end)
-
-    setRaidNoclip(true)
-
-    -- Tắt tween/farm chung đang chạy để không tranh quyền điều khiển HRP.
-    cancelFarmTween()
-    if currentRaidTween then
-        pcall(function() currentRaidTween:Cancel() end)
-        currentRaidTween = nil
-    end
-
-    -- Nếu nút Raid đã load sẵn, lấy chính vị trí của nút làm mục tiêu;
-    -- nếu chưa load thì dùng tọa độ dự phòng theo Sea.
-    local detector = findRaidSummonDetector()
-    if detector and detector.Parent and detector.Parent:IsA("BasePart") then
-        target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
-    elseif World3 and (hrp.Position - target.Position).Magnitude > 600 then
-        RAID_FIXED.lastStatus = "Sea 3: requestEntrance..."
-        invokeRemote(commF, 5, "requestEntrance", Vector3.new(-5075.50927734375, 314.5155029296875, -3150.0224609375))
-        task.wait(0.6)
-
-        detector = findRaidSummonDetector()
-        if detector and detector.Parent and detector.Parent:IsA("BasePart") then
-            target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
-        end
-    end
-
-    RAID_FIXED.lastStatus = World3 and "Sea 3: tới phòng Raid" or "Sea 2: tới phòng Raid"
-    local ok = raidFlyTo(target, flySpeed, raidStartEnabled)
-    if not ok then
-        return false, "Bay tới phòng Raid bị gián đoạn"
-    end
-
-    -- Giữ nhân vật đứng yên trong lúc chờ nút / click.
-    setRaidHold(target)
-
-    -- Đặt spawn point sau khi đã tới phòng.
-    invokeRemote(commF, 5, "SetSpawnPoint")
-
-    task.wait(0.35)
-    return true, "Reached the Raid room"
-end
-
-
--- Mua chip: gửi đúng tên chip server nhận, chờ chip vào Backpack.
--- Lần 1 mua từ xa. Nếu không nhận được chip (một số bản Sea 2 bắt phải đứng gần NPC Raid)
--- thì bay tới phòng Raid rồi mua lại.
-local function buySelectedRaidChip()
-    if not (World2 or World3) then
-        return false, "Raid chỉ hỗ trợ Sea 2/Sea 3"
-    end
-
-    -- KHÓA CỨNG: dù Timer/remote có báo sai, đang đứng trong map Raid thì tuyệt đối không mua chip.
-    -- Chỉ cho mua lượt kế tiếp sau khi farm xong và nhân vật rời khỏi map Raid.
-    local inRaidMapNow = isInRaidMap()
-    if inRaidMapNow then
-        RAID_FIXED.lastStatus = "Đang ở trong map Raid - khóa mua chip đến khi Raid hoàn thành"
-        return false, RAID_FIXED.lastStatus
-    end
-    if RAID_FIXED.running or RAID_FIXED.starting then
-        return false, "Raid hiện tại chưa kết thúc - chưa được mua chip mới"
-    end
-    if hasSpecialMicrochip() then
-        return true, "Đã có Special Microchip"
-    end
-    -- Đang Raid thì KHÔNG mua chip
-    local raidRunningNow = false
-    if isRaidActive() then
-        return false, "Raid đang chạy (" .. tostring(RAID_FIXED.activeReason) .. ")"
-    end
-    if RAID_FIXED.buying then
-        return false, "Đang mua chip..."
-    end
-    if tick() < RAID_FIXED.nextBuyAt then
-        return false, "Đang chờ cooldown mua chip"
-    end
-
-    local commF = getCommF()
-    if not commF then
-        return false, "Không tìm thấy Remotes.CommF_"
-    end
-
-    RAID_FIXED.buying = true
-    RAID_FIXED.buyingAt = tick()
-    RAID_FIXED.nextBuyAt = tick() + (raidRunningNow and 15 or RAID_FIXED.buyCooldown)
-
-    local selected = selectedRaidChip or _G.SelectChip or "Flame"
-    local serverNames = RAID_CHIP_SERVER_NAMES[selected] or {selected}
-    local lastReply = nil
-
-    local function tryBuy()
-        for _, serverName in ipairs(serverNames) do
-            if hasSpecialMicrochip() then return true end
-            if isInRaidMap() or isRaidActive() then
-                RAID_FIXED.lastStatus = "Đã phát hiện Raid/map Raid - hủy thao tác mua chip"
-                return false
-            end
-
-            RAID_FIXED.lastStatus = "Đang mua " .. tostring(selected) .. " Chip (" .. tostring(serverName) .. ")"
-            local okSelect, reply = invokeRemote(commF, 6, "RaidsNpc", "Select", serverName)
-            raidLog("RaidsNpc Select", serverName, okSelect, reply)
-            if reply ~= nil then lastReply = reply end
-
-            local deadline = tick() + 3
-            repeat
-                task.wait(0.1)
-            until hasSpecialMicrochip() or tick() >= deadline
-
-            if hasSpecialMicrochip() then return true end
-        end
-        return false
-    end
-
-    local okRun, gotChip = pcall(function()
-        if tryBuy() then return true end
-
-        -- Lần 2: bay tới NPC/phòng Raid rồi mua lại.
-        local target = getRaidRoomTarget()
-        local root = getPlayerRoot()
-        if not raidRunningNow and not isInRaidMap() and not isRaidActive()
-            and target and root and (root.Position - target.Position).Magnitude > 150
-            and raidBuyEnabled() then
-            RAID_FIXED.lastStatus = "Bay tới NPC Raid để mua chip..."
-            _G.MHSpawn(function()
-                pcall(function() LocalPlayer:RequestStreamAroundAsync(target.Position) end)
-            end)
-            local arrived = raidFlyTo(target, flySpeed, function()
-                return raidBuyEnabled() and not isRaidActive() and not isInRaidMap()
-            end)
-            if arrived then
-                setRaidHold(target)
-                task.wait(0.5)
-                local got = tryBuy()
-                if not raidFarmEnabled() then
-                    setRaidHold(nil)
-                    setRaidNoclip(false)
-                    restoreCharacterCollision()
-                end
-                return got
-            end
-            if not raidFarmEnabled() then
-                setRaidHold(nil)
-                setRaidNoclip(false)
-                restoreCharacterCollision()
-            end
-        end
-        return false
-    end)
-
-    RAID_FIXED.buying = false -- luôn nhả cờ, kể cả khi lỗi
-
-    if okRun and gotChip then
-        RAID_FIXED.lastStatus = "Special Microchip received"
-        return true, "Special Microchip received"
-    end
-
-    local msg = "Chưa nhận được chip (kiểm tra Beli/Fragments)"
-    if lastReply ~= nil then
-        msg = msg .. " | Server: " .. tostring(lastReply)
-    end
-    return false, msg
-end
-
--- Nhả quyền điều khiển nếu không còn chế độ Farm Raid.
-local function releaseRaidControl()
-    if not raidFarmEnabled() then
-        setRaidHold(nil)
-        setRaidNoclip(false)
-        restoreCharacterCollision()
-    end
-end
-
-local function clickRaidSummon()
-    if not (World2 or World3) then
-        return false, "Không ở Sea 2/Sea 3"
-    end
-
-    -- KHÓA CỨNG: không được kích hoạt Raid mới khi nhân vật còn ở map Raid hiện tại.
-    if isInRaidMap() then
-        RAID_FIXED.lastStatus = "Đang trong map Raid - phải farm xong và rời map mới Start Raid tiếp"
-        return false, RAID_FIXED.lastStatus
-    end
-    if RAID_FIXED.running then
-        return false, "Raid hiện tại vẫn đang farm - chưa thể Start Raid mới"
-    end
-
-    if isRaidActive() then
-        return true, "Raid đang chạy"
-    end
-
-    if not hasSpecialMicrochip() then
-        return false, "No Special Microchip"
-    end
-
-    if not raidStartEnabled() then
-        return false, "Auto Start Raid đang tắt"
-    end
-
-    if RAID_FIXED.starting then
-        return false, "Đang Start Raid..."
-    end
-
-    if tick() < RAID_FIXED.nextStartAt then
-        return false, "Đang chờ cooldown Start Raid"
-    end
-
-    RAID_FIXED.starting = true
-    RAID_FIXED.startingAt = tick()
-    RAID_FIXED.nextStartAt = tick() + RAID_FIXED.startCooldown
-    local mySession = RAID_FIXED.session
-
-    local function sessionOk()
-        return mySession == RAID_FIXED.session
-    end
-
-    local function doStart()
-        if isInRaidMap() then
-            return false, "Đã ở trong map Raid - không Start lượt mới"
-        end
-        local roomOk, roomMsg = prepareRaidRoom()
-        if not roomOk then
-            return false, roomMsg
-        end
-        if isInRaidMap() then
-            return false, "Nhân vật đã vào map Raid - hủy Start lượt mới"
-        end
-
-        local detector
-        local detectorDeadline = tick() + RAID_FIXED.detectorWaitTimeout
-        repeat
-            if not sessionOk() then return false, "Nhân vật đã hồi sinh" end
-            if isInRaidMap() then return false, "Đã vào map Raid - không Start lượt mới" end
-            detector = findRaidSummonDetector()
-            if detector or isRaidActive() or not raidStartEnabled() then break end
-            task.wait(0.5)
-        until tick() >= detectorDeadline
-
-        if isRaidActive() then
-            RAID_FIXED.lastStatus = "Raid started"
-            return true, "Raid đang chạy"
-        end
-
-        if not raidStartEnabled() then
-            return false, "Đã tắt Start Raid"
-        end
-
-        if not detector then
-            -- Thử đọc chính xác đường dẫn lần cuối sau khi map đã load.
-            if World2 then
-                local d = workspace:FindFirstChild("Map")
-                    and workspace.Map:FindFirstChild("CircleIsland")
-                    and workspace.Map.CircleIsland:FindFirstChild("RaidSummon2")
-                detector = d and d:FindFirstChild("Button")
-                    and d.Button:FindFirstChild("Main")
-                    and d.Button.Main:FindFirstChildOfClass("ClickDetector")
-            elseif World3 then
-                local d = workspace:FindFirstChild("Map")
-                    and workspace.Map:FindFirstChild("Boat Castle")
-                    and workspace.Map["Boat Castle"]:FindFirstChild("RaidSummon2")
-                detector = d and d:FindFirstChild("Button")
-                    and d.Button:FindFirstChild("Main")
-                    and d.Button.Main:FindFirstChildOfClass("ClickDetector")
-            end
-        end
-
-        if not detector then
-            return false, "Không tìm thấy RaidSummon2 (map chưa tải - đứng gần phòng Raid)"
-        end
-        if typeof(fireclickdetector) ~= "function" and not (okVIM and VirtualInputManager) then
-            return false, "Executor không hỗ trợ fireclickdetector/VirtualInputManager -> không bấm được nút Start"
-        end
-
-        -- Áp sát nút để nằm trong tầm ClickDetector.
-        local buttonPart = detector.Parent
-        if buttonPart and buttonPart:IsA("BasePart") then
-            local root = getPlayerRoot()
-            if root and (root.Position - buttonPart.Position).Magnitude > 10 then
-                local nearCF = CFrame.new(buttonPart.Position + Vector3.new(0, 4, 0))
-                if raidFlyTo(nearCF, flySpeed, raidStartEnabled) then
-                    setRaidHold(nearCF)
-                end
-            end
-        end
-
-        -- Nút Start có thể bị từ chối nếu đang cầm vũ khí / Tool.
-        unequipRaidTools()
-        task.wait(0.15)
-
-        RAID_FIXED.completed = false -- sắp Start raid mới: từ giờ nhận diện theo trạng thái thật
-        for attempt = 1, RAID_FIXED.clickRetries do
-            if not sessionOk() then return false, "Nhân vật đã hồi sinh" end
-            if not raidStartEnabled() then return false, "Đã tắt Start Raid" end
-            if isInRaidMap() then return false, "Đã vào map Raid - chặn kích hoạt Raid mới" end
-            if isRaidActive() then return true, "Raid đang chạy" end
-
-            -- Detector có thể bị recreate; luôn lấy lại trước từng lần thử.
-            detector = findRaidSummonDetector() or detector
-            RAID_FIXED.lastStatus = "Start Raid " .. (World3 and "Sea 3" or "Sea 2") .. " lần " .. tostring(attempt)
-
-            local ok, err = pcall(function()
-                unequipRaidTools()
-                task.wait(0.08)
-
-                -- Làm mới detector ngay trước khi click.
-                local fresh = findRaidSummonDetector()
-                if fresh then
-                    detector = fresh
-                end
-
-                -- ClickDetector mặc định (nếu executor hỗ trợ).
-                if typeof(fireclickdetector) == "function" then
-                    fireclickdetector(detector)
-                    task.wait(0.08)
-                end
-
-                -- Dự phòng: click thật lên nút bằng chuột ảo (executor không có fireclickdetector,
-                -- hoặc lần click đầu không có tác dụng).
-                if (typeof(fireclickdetector) ~= "function" or attempt >= 2)
-                    and okVIM and VirtualInputManager
-                    and detector.Parent and detector.Parent:IsA("BasePart") then
-                    local cam = workspace.CurrentCamera
-                    local part = detector.Parent
-                    if cam then
-                        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, part.Position)
-                        local v, onScreen = cam:WorldToViewportPoint(part.Position)
-                        if onScreen then
-                            VirtualInputManager:SendMouseButtonEvent(v.X, v.Y, 0, true, game, 0)
-                            task.wait(0.05)
-                            VirtualInputManager:SendMouseButtonEvent(v.X, v.Y, 0, false, game, 0)
-                        end
-                    end
-                end
-
-                -- Một số executor/game build nhận tốt hơn khi truyền distance = 0.
-                if attempt % 2 == 0 then
-                    pcall(function()
-                        if typeof(fireclickdetector) == "function" then
-                            fireclickdetector(detector, 0)
-                        end
-                    end)
-                end
-            end)
-
-            if not ok then
-                raidLog("fireclickdetector lỗi:", err)
-            else
-                local verifyDeadline = tick() + 3
-                local chipUsed = false
-                while tick() < verifyDeadline do
-                    if not sessionOk() then return false, "Nhân vật đã hồi sinh" end
-                    if isRaidActive() then
-                        RAID_FIXED.lastStatus = "Raid started - " .. (World3 and "Sea 3" or "Sea 2")
-                        raidLog("Start Raid thành công:", World3 and "Sea 3" or "Sea 2")
-                        return true, "Raid started"
-                    end
-                    -- Chip biến mất = server đã nhận lệnh -> chờ Raid xuất hiện, KHÔNG click/mua lại
-                    if not chipUsed and not hasSpecialMicrochip() then
-                        chipUsed = true
-                        verifyDeadline = tick() + 25
-                        RAID_FIXED.lastStatus = "Server đã nhận chip - chờ Raid xuất hiện..."
-                    end
-                    task.wait(0.2)
-                end
-                if chipUsed then break end
-            end
-
-            if attempt < RAID_FIXED.clickRetries then
-                detector = findRaidSummonDetector() or detector
-                task.wait(0.35)
-            end
-        end
-
-        setRaidHold(nil)
-        setRaidNoclip(false)
-        restoreCharacterCollision()
-        return false, "Đã click nhưng server chưa tạo Raid"
-    end
-
-    local okCall, ok, msg = pcall(doStart)
-    RAID_FIXED.starting = false
-
-    -- FIX: Start xong phải NHẢ nhân vật ngay. Trước đây setRaidHold(nút Start) vẫn chạy mỗi frame nên
-    -- khi server dịch chuyển vào map Raid thì bị kéo ngược về phòng chờ -> kẹt, không farm được.
-    if okCall and ok then
-        setRaidHold(nil)
-        cancelRaidFlight()
-    end
-
-    if not okCall then
-        msg = "Lỗi Start Raid: " .. tostring(ok)
-        ok = false
-        raidLog(msg)
-    end
-
-    releaseRaidControl()
-    return ok, msg
-end
-
-local function enemyAlive(enemy)
-    if not enemy or not enemy.Parent then return false end
-    local hum = enemy:FindFirstChildOfClass("Humanoid")
-    return hum ~= nil and hum.Health > 0
-end
-
--- Đảo Raid có số cao nhất đang tồn tại (Raid đi từ đảo 1 -> 5, không bao giờ quay lại đảo cũ).
-local function getHighestRaidIsland()
-    for i = 8, 1, -1 do
-        local cf = getPivotPosition(getRaidIsland(i))
-        if cf then return i, cf end
-    end
-    return nil, nil
-end
-
--- Quái Raid gần người chơi nhất.
--- islandIdx != nil: CHỈ lấy quái quanh đảo đó (bán kính 650) -> không bị kéo về đảo cũ.
--- islandIdx == nil: lấy quái ở mọi đảo (chỉ dùng để dọn quái sót khi đảo hiện tại trống lâu).
-local function getRaidEnemy(islandIdx)
-    local enemiesFolder = workspace:FindFirstChild("Enemies")
-    local hrp = getPlayerRoot()
-    if not enemiesFolder or not hrp then return nil end
-
-    local anchors = {}
-    local radius = 900
-    if islandIdx then
-        local cf = getPivotPosition(getRaidIsland(islandIdx))
-        if cf then
-            anchors[1] = cf.Position
-            radius = 650
-        end
-    else
-        for i = 1, 8 do
-            local cf = getPivotPosition(getRaidIsland(i))
-            if cf then
-                anchors[#anchors + 1] = cf.Position
-            end
-        end
-    end
-
-    local lobbyCF = getRaidRoomTarget()
-    local nearLobby = lobbyCF ~= nil and (lobbyCF.Position - hrp.Position).Magnitude < 1500
-    local best, bestDist = nil, math.huge
-    for _, enemy in ipairs(enemiesFolder:GetChildren()) do
-        local enemyHrp = enemy:FindFirstChild("HumanoidRootPart")
-        local hum = enemy:FindFirstChildOfClass("Humanoid")
-        if enemyHrp and hum and hum.Health > 0 then
-            local inArea = false
-            if #anchors == 0 then
-                -- không đọc được đảo Raid: chỉ nhận quái gần người chơi khi KHÔNG đứng ở phòng chờ (tránh đánh nhầm quái thường)
-                inArea = (not nearLobby) and (enemyHrp.Position - hrp.Position).Magnitude <= 700
-            else
-                for _, pos in ipairs(anchors) do
-                    if (enemyHrp.Position - pos).Magnitude <= radius then
-                        inArea = true
-                        break
-                    end
-                end
-            end
-
-            if inArea then
-                local distPlayer = (enemyHrp.Position - hrp.Position).Magnitude
-                if distPlayer < bestDist then
-                    bestDist = distPlayer
-                    best = enemy
-                end
-            end
-        end
-    end
-    return best
-end
-
-local function stopRaidPositionLock()
-    if RAID_FIXED.lockConnection then
-        pcall(function()
-            RAID_FIXED.lockConnection:Disconnect()
-        end)
-        RAID_FIXED.lockConnection = nil
-    end
-    RAID_FIXED.lockEnemy = nil
-
-    local hrp = getPlayerRoot()
-    if hrp then
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end
-end
-
-local function startRaidPositionLock(enemy)
-    RAID_FIXED.lockEnemy = enemy
-    setRaidHold(nil)
-
-    if RAID_FIXED.lockConnection then
-        return
-    end
-
-    RAID_FIXED.lockConnection = RunService.Heartbeat:Connect(function()
-        local lockedEnemy = RAID_FIXED.lockEnemy
-
-        if not (autoRaidEnabled or _G.Dungeon)
-            or not isRaidActive()
-            or not lockedEnemy
-            or not lockedEnemy.Parent
-        then
-            return
-        end
-
-        local currentHrp = getPlayerRoot()
-        local liveEnemyHrp = lockedEnemy:FindFirstChild("HumanoidRootPart")
-        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-
-        if not currentHrp or not liveEnemyHrp then
-            return
-        end
-
-        if hum then
-            hum.AutoRotate = false
-        end
-
-        local livePos = liveEnemyHrp.Position + Vector3.new(0, RAID_FIXED.height(), 0)
-
-        -- FIX: bản cũ dùng CFrame.lookAt(livePos, horizontalTarget) nhưng 2 điểm này TRÙNG NHAU
-        -- (đứng ngay trên đầu quái) -> CFrame bị NaN -> nhân vật rơi/chết -> reset liên tục.
-        -- Giờ chỉ xoay theo hướng quái, không dùng lookAt nữa.
-        local _, yaw, _ = liveEnemyHrp.CFrame:ToOrientation()
-        local newCF = CFrame.new(livePos) * CFrame.fromOrientation(0, yaw, 0)
-        if newCF.Position ~= newCF.Position then return end -- chặn NaN
-        currentHrp.CFrame = newCF
-        currentHrp.AssemblyLinearVelocity = Vector3.zero
-        currentHrp.AssemblyAngularVelocity = Vector3.zero
-    end)
-end
-
--- ===== RAID KILL AURA =====
--- Khi farm tới đảo 4/5: đứng giữa cụm quái, GOM toàn bộ quái Raid của đảo về dưới chân,
--- RESET (giết ngay: Health = 0 + BreakJoints) tất cả quái, đồng thời Fast Attack đánh phụ trợ
--- (phòng khi server không nhận máu đổi từ client).
-function RAID_FIXED.stopAura()
-    RAID_FIXED.killAuraActive = false
-    RAID_FIXED.auraHoldCF = nil
-    if RAID_FIXED.auraConnection then
-        pcall(function() RAID_FIXED.auraConnection:Disconnect() end)
-        RAID_FIXED.auraConnection = nil
-    end
-end
-
-function RAID_FIXED.startAura()
-    RAID_FIXED.killAuraActive = true
-    if RAID_FIXED.auraConnection then return end
-
-    RAID_FIXED.auraConnection = RunService.Heartbeat:Connect(function()
-        if not RAID_FIXED.killAuraActive then return end
-        local hold = RAID_FIXED.auraHoldCF
-        local folder = workspace:FindFirstChild("Enemies")
-        local isl = getPivotPosition(getRaidIsland(RAID_FIXED.auraIsland))
-        if not hold or not folder or not isl then return end
-
-        pcall(function()
-            if sethiddenproperty then
-                sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
-            end
-        end)
-
-        local gather = Vector3.new(hold.Position.X, RAID_FIXED.auraGroundY, hold.Position.Z)
-        for _, mob in ipairs(folder:GetChildren()) do
-            local mh = mob:FindFirstChild("HumanoidRootPart")
-            local hum = mob:FindFirstChildOfClass("Humanoid")
-            if mh and hum and hum.Health > 0
-                and (mh.Position - isl.Position).Magnitude <= 650 then
-                pcall(function()
-                    mh.CanCollide = false
-                    mh.AssemblyLinearVelocity = Vector3.zero
-                    mh.AssemblyAngularVelocity = Vector3.zero
-                    hum.PlatformStand = true
-                    hum.WalkSpeed = 0
-                    mh.CFrame = CFrame.new(gather)
-
-                    -- RESET quái: đặt máu về 0 và phá khớp (cần SimulationRadius lớn / quái ở gần mình)
-                    if _G.RaidKillAuraReset ~= false then
-                        hum.Health = 0
-                        mob:BreakJoints()
-                    end
-                end)
-            end
-        end
-    end)
-end
-
--- ===== HỆ THỐNG QUÉT: ĐANG Ở TRONG RAID CHƯA? =====
--- Kết hợp nhiều dấu hiệu (không chỉ 1):
---   1) Raid đang chạy (Timer hiện / có đảo Raid mới)
---   2) Nhân vật đứng gần một đảo Raid (<= mapRadius)
---   3) Dự phòng: không còn ở phòng chờ và có >= 2 quái đang sống trong 400 studs
--- Trả về: (đã ở trong Raid?, lý do) -> chỉ khi true mới bắt đầu farm.
-function RAID_FIXED.scan()
-    local hrp = getPlayerRoot()
-    if not hrp then return false, "chưa có nhân vật" end
-
-    if not isRaidActive() then return false, "Raid chưa chạy" end
-
-    local inMap, dist = isInRaidMap()
-    if inMap then
-        return true, string.format("đứng cách đảo Raid %d studs", math.floor(dist))
-    end
-
-    local lobby = getRaidRoomTarget()
-    local atLobby = lobby ~= nil and (lobby.Position - hrp.Position).Magnitude < 1500
-
-    if not atLobby then
-        local folder = workspace:FindFirstChild("Enemies")
-        if folder then
-            local count = 0
-            for _, m in ipairs(folder:GetChildren()) do
-                local mh = m:FindFirstChild("HumanoidRootPart")
-                local hum = m:FindFirstChildOfClass("Humanoid")
-                if mh and hum and hum.Health > 0 and (mh.Position - hrp.Position).Magnitude <= 400 then
-                    count = count + 1
-                end
-            end
-            if count >= 2 then
-                return true, count .. " quái Raid ở gần"
-            end
-        end
-    end
-
-    return false, atLobby and "đang ở phòng chờ Raid" or "chưa thấy đảo / quái Raid"
-end
-
-local function farmRaidIslands()
-    if not (World2 or World3) then return false end
-    if not raidFarmEnabled() or not isRaidActive() then return false end
-
-    -- Khi Raid started, bỏ Tool Start còn sót rồi Farm mới tự equip lại.
-    unequipRaidTools()
-
-    local mySession = RAID_FIXED.session
-    local function alive()
-        return mySession == RAID_FIXED.session and raidFarmEnabled() and isRaidActive()
-    end
-
-    RAID_FIXED.running = true
-    setRaidNoclip(true)
-    stopRaidPositionLock()
-    setRaidHold(nil)
-
-    local raidHumanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-    local oldAutoRotate = raidHumanoid and raidHumanoid.AutoRotate
-    if raidHumanoid then
-        raidHumanoid.AutoRotate = false
-    end
-
-    local lastEquip, lastEnemySeen, heldIsland = 0, tick(), 0
-    local curIsland = 0       -- đảo đang đánh (chỉ tăng, không bao giờ giảm)
-    local clearedSince = nil  -- thời điểm đảo hiện tại hết quái
-    local lastProgressAt = tick()
-    local lastProgressIsland = 0
-
-    -- Đảo nhỏ nhất đang tồn tại
-    local function lowestIsland()
-        for i = 1, 8 do
-            if getPivotPosition(getRaidIsland(i)) then return i end
-        end
-        return nil
-    end
-
-    -- Đảo kế tiếp đang tồn tại (> curIsland)
-    local function nextIsland(from)
-        for i = from + 1, 8 do
-            if getPivotPosition(getRaidIsland(i)) then return i end
-        end
-        return nil
-    end
-
-    -- Xác định đảo Raid dựa trên VỊ TRÍ THỰC của nhân vật, không mặc định
-    -- người chơi luôn ở đảo thấp nhất. Hữu ích khi tham gia Raid do người khác mở.
-    local function getPlayerRaidIsland()
-        local root = getPlayerRoot()
-        if not root then return nil, math.huge end
-
-        local bestIsland, bestDistance = nil, math.huge
-        for i = 1, 8 do
-            local cf = getPivotPosition(getRaidIsland(i))
-            if cf then
-                local distance = (cf.Position - root.Position).Magnitude
-                if distance < bestDistance then
-                    bestIsland, bestDistance = i, distance
-                end
-            end
-        end
-        return bestIsland, bestDistance
-    end
-
-    while alive() do
-        -- Trang bị vũ khí
-        if tick() - lastEquip >= 0.6 then
-            lastEquip = tick()
-            pcall(function()
-                if type(_G.EquipWeapon) == "function" then
-                    _G.EquipWeapon()
-                end
-            end)
-        end
-
-        -- Đồng bộ đảo thông minh:
-        -- 1) Khởi tạo ở đảo thấp nhất khi Raid mới bắt đầu.
-        -- 2) Không lùi về đảo 1 chỉ vì một Island instance tạm thời chưa được stream.
-        -- 3) Nếu hồi sinh/được dịch chuyển tới đảo cao hơn, cập nhật theo vị trí thật.
-        if curIsland == 0 then
-            curIsland = lowestIsland() or 0
-        elseif not getPivotPosition(getRaidIsland(curIsland)) then
-            local higher = nextIsland(curIsland)
-            if higher then
-                curIsland = higher
-                clearedSince = nil
-                heldIsland = 0
-            end
-        end
-        do
-            local playerIsland, playerIslandDistance = getPlayerRaidIsland()
-            -- Chỉ đổi đảo khi nhân vật ở đủ gần tâm một đảo thật; tránh nhận nhầm
-            -- khi đang bay giữa các đảo. Khi đã xác định được, vị trí nhân vật được
-            -- ưu tiên hơn chỉ số đảo lưu từ vòng lặp trước.
-            if playerIsland and playerIslandDistance <= 1100 and playerIsland ~= curIsland then
-                curIsland = playerIsland
-                clearedSince = nil
-                heldIsland = 0
-                lastProgressAt = tick()
-                lastProgressIsland = math.max(lastProgressIsland, curIsland)
-                RAID_FIXED.currentIsland = curIsland
-                RAID_FIXED.lastStatus = "Định vị nhân vật tại đảo Raid " .. tostring(curIsland)
-            end
-        end
-
-        -- Ưu tiên quái còn sống ở đảo hiện tại. Chỉ quét toàn map khi đảo hiện tại
-        -- đã trống đủ lâu và không còn đảo phía trước, tránh bay ngược về quái đảo cũ.
-        local enemy = curIsland > 0 and getRaidEnemy(curIsland) or getRaidEnemy(nil)
-        if enemy and not enemyAlive(enemy) then enemy = nil end
-        if not enemy and clearedSince and tick() - clearedSince >= 12 and not nextIsland(curIsland) then
-            local leftover = getRaidEnemy(nil)
-            if leftover and enemyAlive(leftover) then
-                enemy = leftover
-                -- Nếu quái sót thuộc đảo khác, cập nhật chỉ số theo vị trí đảo gần nhất.
-                local eRoot = leftover:FindFirstChild("HumanoidRootPart")
-                if eRoot then
-                    local bestIsland, bestDistance = nil, math.huge
-                    for i = curIsland, 8 do
-                        local cf = getPivotPosition(getRaidIsland(i))
-                        if cf then
-                            local d = (cf.Position - eRoot.Position).Magnitude
-                            if d < bestDistance then bestDistance, bestIsland = d, i end
-                        end
-                    end
-                    if bestIsland and bestDistance <= 900 and bestIsland > curIsland then
-                        curIsland = bestIsland
-                        clearedSince = nil
-                        heldIsland = 0
-                    end
-                end
-            end
-        end
-
-        if enemy and enemy:FindFirstChild("HumanoidRootPart") and enemyAlive(enemy) then
-            lastEnemySeen = tick()
-            lastProgressAt = tick()
-            lastProgressIsland = math.max(lastProgressIsland, curIsland)
-            clearedSince = nil
-            heldIsland = 0
-            targetEnemy = enemy
-
-            local enemyHrp = enemy.HumanoidRootPart
-            local currentHrp = getPlayerRoot()
-
-            local auraOn = (_G.RaidKillAura ~= false)
-                and curIsland >= (tonumber(_G.RaidKillAuraIsland) or 4)
-            if not auraOn and RAID_FIXED.killAuraActive then
-                RAID_FIXED.stopAura()
-            end
-
-            if auraOn and currentHrp then
-                -- KILL AURA (đảo 4-5)
-                stopRaidPositionLock()
-                if RAID_FIXED.auraIsland == curIsland and RAID_FIXED.auraHoldCF
-                    and math.abs((RAID_FIXED.auraHeight or 0) - RAID_FIXED.height()) > 0.5 then
-                    RAID_FIXED.stopAura()   -- người dùng đổi độ cao: tính lại điểm giữ
-                end
-                if RAID_FIXED.auraIsland ~= curIsland or not RAID_FIXED.auraHoldCF then
-                    RAID_FIXED.stopAura()
-                    RAID_FIXED.auraIsland = curIsland
-                    RAID_FIXED.auraGroundY = enemyHrp.Position.Y
-                    RAID_FIXED.auraHeight = RAID_FIXED.height()
-                    RAID_FIXED.auraHoldCF = CFrame.new(enemyHrp.Position + Vector3.new(0, RAID_FIXED.auraHeight, 0))
-                end
-
-                local hold = RAID_FIXED.auraHoldCF
-                if (currentHrp.Position - hold.Position).Magnitude > 12 then
-                    RAID_FIXED.lastStatus = "Kill Aura: bay tới cụm quái đảo " .. tostring(curIsland)
-                    RAID_FIXED.stopAura()  -- hủy aura cũ, đặt lại điểm giữ mới sau khi bay xong
-                    RAID_FIXED.auraIsland = curIsland
-                    RAID_FIXED.auraGroundY = enemyHrp.Position.Y
-                    RAID_FIXED.auraHeight = RAID_FIXED.height()
-                    RAID_FIXED.auraHoldCF = CFrame.new(enemyHrp.Position + Vector3.new(0, RAID_FIXED.auraHeight, 0))
-                    hold = RAID_FIXED.auraHoldCF
-                    if raidFlyTo(hold, flySpeed, alive) then
-                        setRaidHold(hold)
-                    end
-                else
-                    if RAID_FIXED.holdCF ~= hold then
-                        setRaidHold(hold)
-                    end
-                    RAID_FIXED.startAura()
-                    RAID_FIXED.lastStatus = "Kill Aura đảo " .. tostring(curIsland) .. " - đang gom & diệt quái"
-                end
-            elseif currentHrp then
-                local targetPos = enemyHrp.Position + Vector3.new(0, RAID_FIXED.height(), 0)
-                local dist = (currentHrp.Position - targetPos).Magnitude
-
-                if dist > 90 then
-                    stopRaidPositionLock()
-                    RAID_FIXED.lastStatus = "Bay tới quái Raid (đảo " .. tostring(curIsland) .. ")"
-                    raidFlyTo(CFrame.new(targetPos), flySpeed, function()
-                        return alive() and enemyAlive(enemy)
-                    end)
-                else
-                    RAID_FIXED.lastStatus = "Đang diệt quái Raid (đảo " .. tostring(curIsland) .. ")"
-                    startRaidPositionLock(enemy)
-                end
-            end
-        else
-            targetEnemy = nil
-            RAID_FIXED.stopAura()
-            stopRaidPositionLock()
-            clearedSince = clearedSince or tick()
-
-            -- Hết quái đảo hiện tại: chờ 1.5s cho chắc rồi BAY SANG ĐẢO KẾ TIẾP (N+1)
-            local nxt = (tick() - clearedSince >= 1.5) and nextIsland(curIsland) or nil
-
-            -- HOÀN THÀNH RAID: đã ở đảo cuối, hết quái 20s và không còn đảo kế -> đánh dấu xong,
-            -- reset nhân vật để về phòng chờ (điểm hồi sinh đã đặt ở phòng Raid), rồi vòng lặp
-            -- điều khiển tự MUA CHIP -> START -> FARM raid kế tiếp. Tắt reset: _G.RaidResetAfter = false
-            if not nxt and tick() - clearedSince > 20
-                and curIsland >= (tonumber(RAID_FIXED.finalIsland) or 5) then
-                RAID_FIXED.completed = true
-                RAID_FIXED.lastStatus = "🏁 Raid completed -> quay về phòng chờ, chuẩn bị raid tiếp"
-                raidLog("Raid completed (đảo cuối đã sạch quái)")
-                if _G.RaidResetAfter ~= false then
-                    pcall(function()
-                        local ch = LocalPlayer.Character
-                        local hm = ch and ch:FindFirstChildOfClass("Humanoid")
-                        if hm then hm.Health = 0 end
-                    end)
-                end
-                break
-            end
-
-            if nxt then
-                curIsland = nxt
-                lastProgressIsland = math.max(lastProgressIsland, curIsland)
-                lastProgressAt = tick()
-                heldIsland = 0
-                clearedSince = nil
-                RAID_FIXED.lastStatus = "Chuyển sang đảo Raid " .. tostring(curIsland)
-            elseif tick() - lastProgressAt > 35 then
-                -- Watchdog: nếu trạng thái đảo/quái bị stream lỗi, quét lại đảo cao hơn
-                -- thay vì đứng chờ vô hạn ở một Island đã biến mất.
-                local highest = getHighestRaidIsland()
-                if highest and highest > curIsland then
-                    curIsland = highest
-                    lastProgressIsland = math.max(lastProgressIsland, curIsland)
-                    lastProgressAt = tick()
-                    heldIsland = 0
-                    clearedSince = nil
-                    RAID_FIXED.lastStatus = "Tự đồng bộ lại Raid -> đảo " .. tostring(curIsland)
-                else
-                    lastProgressAt = tick()
-                    RAID_FIXED.lastStatus = "Đang quét lại quái Raid (chờ map cập nhật)"
-                end
-            end
-
-            local cf = curIsland > 0 and getPivotPosition(getRaidIsland(curIsland)) or nil
-            if cf then
-                local dest = CFrame.new(cf.Position + Vector3.new(0, RAID_FIXED.height(), 0))
-                if heldIsland ~= curIsland then
-                    RAID_FIXED.currentIsland = curIsland
-                    if raidFlyTo(dest, flySpeed, alive) then
-                        heldIsland = curIsland
-                        setRaidHold(dest)
-                    end
-                else
-                    RAID_FIXED.lastStatus = "Chờ quái đảo Raid " .. tostring(curIsland)
-                end
-            else
-                RAID_FIXED.lastStatus = "Đang chờ đảo Raid xuất hiện"
-            end
-
-            task.wait(0.2)
-        end
-
-        task.wait(0.05)
-    end
-
-    RAID_FIXED.stopAura()
-    stopRaidPositionLock()
-    setRaidHold(nil)
-    targetEnemy = nil
-
-    raidHumanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-    if raidHumanoid and oldAutoRotate ~= nil then
-        raidHumanoid.AutoRotate = oldAutoRotate
-    end
-
-    if mySession == RAID_FIXED.session then
-        setRaidNoclip(false)
-        restoreCharacterCollision()
-        RAID_FIXED.currentIsland = 0
-        RAID_FIXED.running = false
-        RAID_FIXED.lastStatus = isRaidActive() and "Đang chờ Raid kết thúc" or "Raid kết thúc"
-    end
-    return true
-end
-
--- Auto Buy Chip: chỉ mua khi chưa có chip, đang ở ngoài map Raid và Raid hiện tại đã kết thúc.
-_G.MHSpawn(function()
-    while task.wait(0.5) do
-        pcall(function()
-            if raidBuyEnabled() and (World2 or World3) then
-                local inRaidMapNow = isInRaidMap()
-                if inRaidMapNow then
-                    RAID_FIXED.lastStatus = "Đang ở trong map Raid - chưa mua chip lượt kế tiếp"
-                elseif not hasSpecialMicrochip() and not isRaidActive()
-                    and not RAID_FIXED.starting and not RAID_FIXED.running then
-                    local ok, msg = buySelectedRaidChip()
-                    if ok then
-                        raidLog(msg)
-                    elseif msg and msg ~= "Đang chờ cooldown mua chip" and msg ~= "Đang mua chip..." then
-                        RAID_FIXED.lastStatus = msg
-                    end
-                end
-            end
-        end)
-    end
-end)
-
--- BỘ ĐIỀU KHIỂN RAID DUY NHẤT: Auto Start Raid + Auto Farm Raid.
--- (Bản cũ có 2 vòng lặp chồng nhau, vòng Farm huỷ luôn chuyến bay của Auto Start.)
-_G.MHSpawn(function()
-    while task.wait(0.35) do
-        pcall(function()
-            local farmOn  = raidFarmEnabled()
-            local startOn = raidStartEnabled()
-
-            -- WATCHDOG: cờ "đang Start / đang mua" kẹt quá lâu (remote treo...) -> tự gỡ để Raid không chết im lặng
-            if RAID_FIXED.starting and tick() - (RAID_FIXED.startingAt or tick()) > 90 then
-                RAID_FIXED.session += 1
-                RAID_FIXED.starting = false
-                setRaidHold(nil)
-                cancelRaidFlight()
-                RAID_FIXED.lastStatus = "Start Raid bị kẹt >90s -> đã reset, thử lại"
-                raidLog("Watchdog: reset cờ starting")
-            end
-            if RAID_FIXED.buying and tick() - (RAID_FIXED.buyingAt or tick()) > 90 then
-                RAID_FIXED.buying = false
-                raidLog("Watchdog: reset cờ buying")
-            end
-
-            if (startOn or farmOn) and (World2 or World3) then
-                local inRaidMapNow, raidMapDist = isInRaidMap()
-                local raidActiveNow = isRaidActive()
-
-                -- Nếu Timer/remote chưa kịp hiện nhưng nhân vật đã ở trên đảo Raid, coi Raid vẫn đang chạy.
-                -- Ngoại lệ: completed=true nghĩa là farm đã xác nhận xong; vẫn chặn Start cho đến khi rời map.
-                if inRaidMapNow and not RAID_FIXED.completed then
-                    raidActiveNow = true
-                    RAID_FIXED.activeReason = RAID_FIXED.activeReason or "Vị trí trong map Raid"
-                    RAID_FIXED.wasActive = true
-                end
-
-                if not raidActiveNow then
-                    if inRaidMapNow then
-                        RAID_FIXED.lastStatus = "Raid đã farm xong/chờ rời map - chưa kích hoạt lượt mới"
-                    else
-                        -- Một luồng điều phối duy nhất: Auto Raid -> mua chip nếu thiếu -> Start khi đã có chip.
-                        if startOn and not RAID_FIXED.starting and not RAID_FIXED.running then
-                            if hasSpecialMicrochip() then
-                                local ok, msg = clickRaidSummon()
-                                if not ok and msg then
-                                    RAID_FIXED.lastStatus = msg
-                                end
-                            elseif raidBuyEnabled() then
-                                -- Vòng Auto Buy riêng vẫn tồn tại; đây là cơ chế dự phòng nếu vòng đó bị chậm/kẹt.
-                                if not RAID_FIXED.buying and tick() >= (RAID_FIXED.autoBuyTriggerAt or 0) then
-                                    RAID_FIXED.autoBuyTriggerAt = tick() + 2
-                                    RAID_FIXED.lastStatus = "Auto Raid: chưa có Chip -> đang tự động mua..."
-                                    _G.MHSpawn(function()
-                                        local buyCallOk, bought, buyMsg = pcall(buySelectedRaidChip)
-                                        if not buyCallOk then
-                                            RAID_FIXED.lastStatus = "Lỗi Auto Buy Chip: " .. tostring(bought)
-                                            raidLog(RAID_FIXED.lastStatus)
-                                        elseif not bought and buyMsg then
-                                            RAID_FIXED.lastStatus = tostring(buyMsg)
-                                        elseif bought then
-                                            RAID_FIXED.lastStatus = "Đã có Chip -> chuẩn bị tự Start Raid"
-                                        end
-                                    end)
-                                end
-                            else
-                                RAID_FIXED.lastStatus = "No Special Microchip (bật Auto Buy Chip hoặc Auto Raid)"
-                            end
-                        end
-                    end
-                elseif farmOn and not RAID_FIXED.running then
-                    -- FIX: Raid started nhưng CHỈ farm khi nhân vật đã vào map Raid.
-                    -- Chưa vào thì đứng yên chờ server dịch chuyển (không bay / không ghim vị trí).
-                    local inMap, dist = inRaidMapNow, raidMapDist
-                    local scanned, scanWhy = RAID_FIXED.scan()
-                    if (inMap or scanned) and not RAID_FIXED.entered then
-                        RAID_FIXED.entered = true
-                        RAID_FIXED.lastStatus = "✅ Đã xác nhận đang ở trong Raid (" .. tostring(scanWhy) .. ") -> bắt đầu farm"
-                        raidLog("Quét: đã ở trong Raid -", scanWhy)
-                    end
-                    RAID_FIXED.scanInfo = scanWhy
-                    RAID_FIXED.activeSince = RAID_FIXED.activeSince or tick()
-                    if not RAID_FIXED.entered and tick() - RAID_FIXED.activeSince > 3 and getRaidEnemy(nil) then
-                        RAID_FIXED.entered = true  -- FIX: dự phòng khi toạ độ đảo lệch / chưa đọc được vị trí
-                        raidLog("Raid đang chạy và có quái -> vào farm (dự phòng)")
-                    end
-
-                    if RAID_FIXED.entered then
-                        _G.MHSpawn(function()
-                            local ok, err = pcall(farmRaidIslands)
-                            if not ok then
-                                RAID_FIXED.running = false
-                                RAID_FIXED.lastStatus = "Raid lỗi: " .. tostring(err)
-                                raidLog("farmRaidIslands error:", err)
-                            end
-                        end)
-                    else
-                        -- Nhả điều khiển để server dịch chuyển nhân vật vào map Raid được
-                        if (RAID_FIXED.holdCF or RAID_FIXED.flying) and not RAID_FIXED.fallbackBusy then
-                            cancelRaidFlight()
-                            setRaidHold(nil)
-                        end
-                        RAID_FIXED.lastStatus = ((dist == math.huge)
-                            and "Chờ vào map Raid (chưa thấy đảo Raid)..."
-                            or string.format("Chờ vào map Raid... (cách đảo gần nhất %d studs)", math.floor(dist)))
-                            .. " | quét: " .. tostring(scanWhy)
-
-                        -- FIX: sau 15s mà vẫn chưa vào map Raid (server không tự dịch chuyển / bị kéo về phòng chờ)
-                        -- -> tự bay tới đảo Raid thấp nhất đang tồn tại, tới nơi rồi mới farm.
-                        if tick() - RAID_FIXED.activeSince > 15 and not RAID_FIXED.fallbackBusy
-                            and tick() - (RAID_FIXED.fallbackAt or 0) > 10 then
-                            local locations = getRaidLocations()
-                            local destCF
-                            if locations then
-                                for i = 1, 8 do
-                                    if not RAID_FIXED.baseIslands[i] then
-                                        local isl = locations:FindFirstChild("Island " .. i) or locations:FindFirstChild("Island " .. i, true)
-                                        local cf = getPivotPosition(isl)
-                                        if cf then
-                                            destCF = cf
-                                            break
-                                        end
-                                    end
-                                end
-                            end
-                            if destCF then
-                                RAID_FIXED.fallbackBusy = true
-                                RAID_FIXED.fallbackAt = tick()
-                                RAID_FIXED.lastStatus = "Chưa vào map Raid -> tự bay tới đảo Raid..."
-                                _G.MHSpawn(function()
-                                    pcall(function()
-                                        local dest = CFrame.new(destCF.Position + Vector3.new(0, RAID_FIXED.height(), 0))
-                                        pcall(function() LocalPlayer:RequestStreamAroundAsync(dest.Position) end)
-                                        raidFlyTo(dest, flySpeed, function()
-                                            return raidFarmEnabled() and isRaidActive()
-                                        end)
-                                    end)
-                                    RAID_FIXED.fallbackBusy = false
-                                end)
-                            end
-                        end
-                    end
-                end
-            elseif not startOn then
-                if RAID_FIXED.running or RAID_FIXED.starting or RAID_FIXED.holdCF or RAID_FIXED.noclipEnabled or RAID_FIXED.flying then
-                    RAID_FIXED.session += 1 -- huỷ mọi tiến trình Raid đang chạy
-                    RAID_FIXED.running = false
-                    RAID_FIXED.starting = false
-                    RAID_FIXED.stopAura()
-                    stopRaidPositionLock()
-                    setRaidHold(nil)
-                    cancelRaidFlight()
-                    setRaidNoclip(false)
-                    restoreCharacterCollision()
-                end
-            end
-        end)
-    end
-end)
-
-LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.2)
-    RAID_FIXED.session += 1 -- huỷ tiến trình Raid của nhân vật cũ
-    RAID_FIXED.stopAura()
-    stopRaidPositionLock()
-    setRaidHold(nil)
-    cancelRaidFlight()
-    setRaidNoclip(false)
-    RAID_FIXED.running = false
-    RAID_FIXED.entered = false
-    RAID_FIXED.activeSince = nil
-    RAID_FIXED.currentIsland = 0
-end)
-end
-
--- Nút trạng thái nhỏ trong tab Raid.
-do
-    local raidStatus = Instance.new("TextLabel")
-    raidStatus.Name = "RaidStatus"
-    raidStatus.Size = UDim2.new(1, -24, 0, 22)
-    raidStatus.Position = UDim2.new(0, 12, 0, 176)
-    raidStatus.BackgroundTransparency = 1
-    raidStatus.Text = "⚡ " .. RAID_FIXED.lastStatus
-    raidStatus.TextColor3 = Color3.fromRGB(190, 190, 200)
-    raidStatus.TextSize = 10
-    raidStatus.Font = Enum.Font.Gotham
-    raidStatus.TextXAlignment = Enum.TextXAlignment.Left
-    raidStatus.Parent = raidFrame
-
-    _G.MHSpawn(function()
-        while raidStatus.Parent do
-            raidStatus.Text = "⚡ " .. tostring(RAID_FIXED.lastStatus)
-            task.wait(0.5)
-        end
-    end)
-end
-
 -- AUTO FARM CHEST (tab Farm)
-createToggleFeature(farmPage, "AutoFarmChestToggle", "Auto Farm Chest", "Collect chests when higher-priority tasks are idle; resume after farming/Raid finishes", 31, autoChestEnabled, function(state)
+createToggleFeature(farmPage, "AutoFarmChestToggle", "Auto Farm Chest", "Collect chests when higher-priority tasks are idle; resume after farming finishes", 31, autoChestEnabled, function(state)
     autoChestEnabled = state
     -- Không tự tắt/tắt hộ các farm khác. Bộ điều phối sẽ nhường quyền di chuyển.
     -- Khi tắt, điều kiện keepGoing của chuyến bay rương sẽ tự hủy chuyến đó.
@@ -7307,11 +5359,11 @@ createToggleFeature(gachaPage, "AutoStoreFruitToggle", "Auto Store Fruit", "Auto
     autoStoreFruitEnabled = state
 end)
 
-createToggleFeature(gachaPage, "AutoPickupFruitToggle", "Auto Collect Fruit", "Prioritize fruit collection after Raid; pause regular farming and then resume", 5, _G.AutoPickupFruit, function(state)
+createToggleFeature(gachaPage, "AutoPickupFruitToggle", "Auto Collect Fruit", "Prioritize fruit collection over regular farming; pause farming and then resume", 5, _G.AutoPickupFruit, function(state)
     _G.AutoPickupFruit = state
     if not state then
         -- Chỉ dừng chuyến bay của tính năng này khi nó còn quyền điều khiển;
-        -- không hủy nhầm tween của Raid / Mua võ đang có ưu tiên cao hơn.
+        -- không hủy nhầm tween của tác vụ ưu tiên cao hơn.
         local ownsControl = Q.SmartController.canRun("fruit")
         _G.FruitPickupBusy = false
         if ownsControl then stopAllFlying() end
@@ -7764,11 +5816,124 @@ for index, wName in ipairs(weaponTypes) do
     end)
 end
 
+
+-- SELECT TYPE FARM: vị trí đứng tương đối với mục tiêu (Above / Behind / Below).
+do
+    local farmTypeOptions = {"Above", "Behind", "Below"}
+    local selectedType = _G.MHFarmType
+    local farmTypeCard = Instance.new("Frame")
+    farmTypeCard.Name = "SelectTypeFarmCard"
+    farmTypeCard.Size = UDim2.new(1, 0, 0, 44)
+    farmTypeCard.BackgroundColor3 = BANANA_CARD
+    farmTypeCard.LayoutOrder = 2
+    farmTypeCard.ClipsDescendants = true
+    farmTypeCard.Parent = settingsPage
+    addCorner(farmTypeCard, 8)
+    addStroke(farmTypeCard, BANANA_CARD_BORDER, 1.2)
+
+    local farmTypeHeader = Instance.new("TextButton")
+    farmTypeHeader.Name = "SelectTypeFarmHeader"
+    farmTypeHeader.Size = UDim2.new(1, 0, 0, 44)
+    farmTypeHeader.BackgroundTransparency = 1
+    farmTypeHeader.Text = ""
+    farmTypeHeader.Parent = farmTypeCard
+
+    local farmTypeTitle = Instance.new("TextLabel")
+    farmTypeTitle.Size = UDim2.new(1, -125, 1, 0)
+    farmTypeTitle.Position = UDim2.new(0, 12, 0, 0)
+    farmTypeTitle.BackgroundTransparency = 1
+    farmTypeTitle.Text = "Select Type Farm"
+    farmTypeTitle.TextColor3 = Color3.fromRGB(245, 245, 245)
+    farmTypeTitle.TextSize = 11
+    farmTypeTitle.Font = Enum.Font.GothamMedium
+    farmTypeTitle.TextXAlignment = Enum.TextXAlignment.Left
+    farmTypeTitle.Parent = farmTypeHeader
+
+    local farmTypeSelected = Instance.new("TextLabel")
+    farmTypeSelected.Size = UDim2.new(0, 76, 1, 0)
+    farmTypeSelected.Position = UDim2.new(1, -112, 0, 0)
+    farmTypeSelected.BackgroundTransparency = 1
+    farmTypeSelected.Text = selectedType
+    farmTypeSelected.TextColor3 = BANANA_YELLOW
+    farmTypeSelected.TextSize = 11
+    farmTypeSelected.Font = Enum.Font.GothamBold
+    farmTypeSelected.TextXAlignment = Enum.TextXAlignment.Right
+    farmTypeSelected.Parent = farmTypeHeader
+
+    local farmTypeArrow = Instance.new("TextLabel")
+    farmTypeArrow.Size = UDim2.new(0, 24, 1, 0)
+    farmTypeArrow.Position = UDim2.new(1, -30, 0, 0)
+    farmTypeArrow.BackgroundTransparency = 1
+    farmTypeArrow.Text = "▼"
+    farmTypeArrow.TextColor3 = BANANA_YELLOW
+    farmTypeArrow.TextSize = 10
+    farmTypeArrow.Font = Enum.Font.GothamBold
+    farmTypeArrow.Parent = farmTypeHeader
+
+    local farmTypeList = Instance.new("Frame")
+    farmTypeList.Name = "TypeFarmOptions"
+    farmTypeList.Size = UDim2.new(1, -20, 0, 84)
+    farmTypeList.Position = UDim2.new(0, 10, 0, 44)
+    farmTypeList.BackgroundTransparency = 1
+    farmTypeList.Parent = farmTypeCard
+
+    local farmTypeLayout = Instance.new("UIListLayout")
+    farmTypeLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    farmTypeLayout.Padding = UDim.new(0, 6)
+    farmTypeLayout.Parent = farmTypeList
+
+    local farmTypeButtons = {}
+    local isFarmTypeOpen = false
+
+    local function refreshFarmTypeButtons()
+        farmTypeSelected.Text = selectedType
+        for name, button in pairs(farmTypeButtons) do
+            local active = name == selectedType
+            button.BackgroundColor3 = active and Color3.fromRGB(67, 55, 25) or Color3.fromRGB(18, 18, 22)
+            button.TextColor3 = active and BANANA_YELLOW or Color3.fromRGB(155, 155, 165)
+        end
+    end
+
+    farmTypeHeader.MouseButton1Click:Connect(function()
+        isFarmTypeOpen = not isFarmTypeOpen
+        farmTypeArrow.Text = isFarmTypeOpen and "▲" or "▼"
+        farmTypeCard.Size = isFarmTypeOpen and UDim2.new(1, 0, 0, 138) or UDim2.new(1, 0, 0, 44)
+    end)
+
+    for index, typeName in ipairs(farmTypeOptions) do
+        local option = Instance.new("TextButton")
+        option.Name = "FarmType_" .. typeName
+        option.Size = UDim2.new(1, 0, 0, 24)
+        option.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+        option.BorderSizePixel = 0
+        option.AutoButtonColor = false
+        option.Text = "   " .. typeName
+        option.TextXAlignment = Enum.TextXAlignment.Left
+        option.TextSize = 11
+        option.Font = Enum.Font.GothamMedium
+        option.LayoutOrder = index
+        option.Parent = farmTypeList
+        addCorner(option, 6)
+        farmTypeButtons[typeName] = option
+
+        option.MouseButton1Click:Connect(function()
+            selectedType = typeName
+            _G.MHFarmType = typeName
+            isFarmTypeOpen = false
+            farmTypeArrow.Text = "▼"
+            farmTypeCard.Size = UDim2.new(1, 0, 0, 44)
+            refreshFarmTypeButtons()
+        end)
+    end
+
+    refreshFarmTypeButtons()
+end
+
 -- HEIGHT SLIDER
 local heightSliderCard = Instance.new("Frame")
 heightSliderCard.Size = UDim2.new(1, 0, 0, 56)
 heightSliderCard.BackgroundColor3 = BANANA_CARD
-heightSliderCard.LayoutOrder = 2
+heightSliderCard.LayoutOrder = 3
 heightSliderCard.Parent = settingsPage
 addCorner(heightSliderCard, 8)
 addStroke(heightSliderCard, BANANA_CARD_BORDER, 1.2)
@@ -7825,12 +5990,6 @@ local function updateSliderValue(inputX)
     sliderFill.Size = UDim2.new(relativeX, 0, 1, 0)
 end
 
--- Cho thanh trong tab Raid cập nhật hiển thị thanh này
-_G.MHFarmHeightUI = function(v)
-    valueBox.Text = tostring(v)
-    sliderFill.Size = UDim2.new(math.clamp(v, 0, 100) / 100, 0, 1, 0)
-end
-
 sliderTrack.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         isDraggingSlider = true
@@ -7860,97 +6019,6 @@ valueBox.FocusLost:Connect(function()
     else
         valueBox.Text = tostring(farmDistanceHeight)
     end
-end)
-
--- RAID HEIGHT SLIDER (ngay dưới thanh Farm Height): độ cao bay/đứng khi Farm Raid
-do
-    local raidCard = Instance.new("Frame")
-    raidCard.Size = UDim2.new(1, 0, 0, 56)
-    raidCard.BackgroundColor3 = BANANA_CARD
-    raidCard.LayoutOrder = 3
-    raidCard.Parent = settingsPage
-    addCorner(raidCard, 8)
-    addStroke(raidCard, BANANA_CARD_BORDER, 1.2)
-
-    local rTitle = Instance.new("TextLabel")
-    rTitle.Size = UDim2.new(0.65, 0, 0, 28)
-    rTitle.Position = UDim2.new(0, 12, 0, 4)
-    rTitle.BackgroundTransparency = 1
-    rTitle.Text = "Farm Raid Height (Flight Altitude)"
-    rTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-    rTitle.TextSize = 12
-    rTitle.Font = Enum.Font.GothamBold
-    rTitle.TextXAlignment = Enum.TextXAlignment.Left
-    rTitle.Parent = raidCard
-
-    local startVal = math.clamp(tonumber(RAID_FIXED and RAID_FIXED.lockHeight) or 35, 0, 100)
-
-    local rBox = Instance.new("TextBox")
-    rBox.Size = UDim2.new(0, 60, 0, 24)
-    rBox.Position = UDim2.new(1, -70, 0, 6)
-    rBox.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-    rBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-    rBox.TextSize = 12
-    rBox.Font = Enum.Font.GothamBold
-    rBox.Text = tostring(startVal)
-    rBox.ClearTextOnFocus = false
-    rBox.Parent = raidCard
-    addCorner(rBox, 6)
-
-    local rTrack = Instance.new("TextButton")
-    rTrack.Size = UDim2.new(1, -24, 0, 8)
-    rTrack.Position = UDim2.new(0, 12, 1, -14)
-    rTrack.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-    rTrack.BorderSizePixel = 0
-    rTrack.Text = ""
-    rTrack.AutoButtonColor = false
-    rTrack.Parent = raidCard
-    addCorner(rTrack, 4)
-
-    local rFill = Instance.new("Frame")
-    rFill.Size = UDim2.new(startVal / 100, 0, 1, 0)
-    rFill.BackgroundColor3 = BANANA_YELLOW
-    rFill.BorderSizePixel = 0
-    rFill.Parent = rTrack
-    addCorner(rFill, 4)
-
-    local function apply(v)
-        v = math.clamp(math.floor(v), 0, 100)
-        if RAID_FIXED then RAID_FIXED.lockHeight = v end
-        rBox.Text = tostring(v)
-        rFill.Size = UDim2.new(v / 100, 0, 1, 0)
-    end
-
-    local dragging = false
-    local function fromX(x)
-        local w = rTrack.AbsoluteSize.X
-        if w <= 0 then return end
-        apply(math.clamp((x - rTrack.AbsolutePosition.X) / w, 0, 1) * 100)
-    end
-    rTrack.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            fromX(input.Position.X)
-        end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            fromX(input.Position.X)
-        end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
-    rBox.FocusLost:Connect(function()
-        local n = tonumber(rBox.Text)
-        if n then apply(n) else rBox.Text = tostring(RAID_FIXED and RAID_FIXED.lockHeight or 35) end
-    end)
-end
-
-createToggleFeature(settingsPage, nil, "Bring Mob", "Gather nearby mobs into one location", 16, bringMobsEnabled, function(state) 
-    bringMobsEnabled = state 
 end)
 
 local function createInputFeature(parentPage, title, defaultVal, layoutOrder, callback)
@@ -7999,10 +6067,6 @@ local function createInputFeature(parentPage, title, defaultVal, layoutOrder, ca
         end
     end)
 end
-
-createInputFeature(settingsPage, "Bring Mob Count", maxBringCount, 17, function(val)
-    maxBringCount = val
-end)
 
 -- =========================================================
 -- TEAM SELECT: chọn phe Hải tặc / Hải quân + tự động chọn phe
@@ -8068,7 +6132,7 @@ end)
     teamCard.Size = UDim2.new(1, 0, 0, 106)
     teamCard.BackgroundColor3 = BANANA_CARD
     teamCard.BackgroundTransparency = 0.2
-    teamCard.LayoutOrder = 4
+    teamCard.LayoutOrder = 5
     teamCard.Parent = settingsPage
     addCorner(teamCard, 8)
     addStroke(teamCard, BANANA_CARD_BORDER, 1.2)
@@ -8137,7 +6201,7 @@ end)
     refreshTeamStatus()
 
     createToggleFeature(settingsPage, "AutoSelectTeamToggle", "Auto Select Team",
-        "Automatically select the team marked above (Pirates or Marines)", 3, teamState.enabled, function(state)
+        "Automatically select the team marked above (Pirates or Marines)", 4, teamState.enabled, function(state)
             teamState.enabled = state
             _G.MinhHubAutoSelectTeam = state
             teamState.lastAttempt = 0
@@ -8829,7 +6893,7 @@ end
 
 -- NOCLIP LOGIC
 RunService.Stepped:Connect(function()
-    if autoFarmEnabled or autoFarmMaterialEnabled or autoRaidEnabled or _G.Dungeon or _G.AutoLawRaid or _G.AutoUnlockSeaBusy or autoChestEnabled or _G.FruitPickupBusy or _G.PirateRaidBusy or _G.EliteHunter or _G.TyrantFarm or _G.TyrantSummon or (Q.SUB and Q.SUB.force) or (_G.__FlyN or 0) > 0 or _G.BuyMeleeActive == true then
+    if autoFarmEnabled or autoFarmMaterialEnabled or _G.AutoUnlockSeaBusy or autoChestEnabled or _G.FruitPickupBusy or _G.PirateRaidBusy or _G.EliteHunter or _G.TyrantFarm or _G.TyrantSummon or (Q.SUB and Q.SUB.force) or (_G.__FlyN or 0) > 0 or _G.BuyMeleeActive == true then
         local character = LocalPlayer.Character
         if character then
             local nc = Q.NC
@@ -9856,9 +7920,8 @@ _G.MHSpawn(function()
         return result, detail
     end
 
-    local function raidBusy()
-        return RAID_FIXED.running or RAID_FIXED.starting or autoRaidEnabled or _G.Dungeon
-            or _G.PirateRaidBusy or _G.BuyMeleeActive == true
+    local function fruitBusy()
+        return _G.PirateRaidBusy or _G.BuyMeleeActive == true
             or not Q.SmartController.canRun("fruit")
     end
 
@@ -9873,7 +7936,7 @@ _G.MHSpawn(function()
                 end
             end
 
-            if tick() >= nextBuyAt and not raidBusy() then
+            if tick() >= nextBuyAt and not fruitBusy() then
                 local status, why = tryRemote()
                 if status ~= "success" then
                     local s2, why2 = tryUI()
@@ -10017,7 +8080,7 @@ _G.MHSpawn(function()
                         if outsideChest or not bestChest or (bestPos and bestPos.X < 50000) then
                             _G.ChestStatus = "Đảo dưới nước — bay NHANH tới vòng xoáy thoát"
                             -- Hủy tween farm chest cũ để không kéo tốc độ chậm
-                            if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+                            if currentMoveTween then pcall(function() currentMoveTween:Cancel() end); currentMoveTween = nil end
                             Q.leaveUnderwaterCity(hrp)
                             return
                         end
@@ -10270,10 +8333,10 @@ _G.MHSpawn(function()
 
     while task.wait(0.5) do
         if _G.AutoPickupFruit then
-            -- Raid / mua võ có ưu tiên cao hơn; trái có thể giành quyền từ farm thường.
+            -- Tác vụ ưu tiên cao hơn; trái có thể giành quyền từ farm thường.
             -- Nếu cờ FruitPickupBusy do luồng mua Random Fruit đặt, không chạy lượt nhặt thứ hai.
-            local raidBusy = not Q.SmartController.canRun("fruit")
-            if not raidBusy and _G.FruitPickupBusy ~= true then
+            local higherPriorityBusy = not Q.SmartController.canRun("fruit")
+            if not higherPriorityBusy and _G.FruitPickupBusy ~= true then
                 local char = LocalPlayer.Character
                 local hrp  = char and char:FindFirstChild("HumanoidRootPart")
                 local hum  = char and char:FindFirstChildOfClass("Humanoid")
@@ -10321,381 +8384,6 @@ _G.MHSpawn(function()
     end
 end)
 
-
--- =========================================================
---   TAB ESP: PLAYER / TRÁI ÁC QUỶ / ĐẢO (SEA 1-2-3) / BERRY
--- =========================================================
--- Vẽ nhãn 2D bằng WorldToViewportPoint nên hiện được cả đảo ở rất xa, không phụ thuộc streaming.
--- Bọc trong hàm riêng (IIFE): chunk chính đã sát giới hạn 200 local, hàm mới có bộ đếm local riêng.
-;(function()
-    local CollectionService = game:GetService("CollectionService")
-    local Camera = workspace.CurrentCamera
-
-    _G.ESP_Player    = false
-    _G.ESP_Fruit     = false
-    _G.ESP_Island    = false
-    _G.ESP_Highlight = true   -- viền màu (Highlight) cho Player & Trái
-    _G.ESP_MaxDist   = math.huge
-
-    -- Đảo theo từng Sea. Toạ độ ghi theo trí nhớ -> chỉ mang tính tương đối (đủ để định hướng).
-    -- Nếu trong workspace._WorldOrigin.Locations có đảo cùng tên thì script dùng vị trí thật đó.
-    local ESP_ISLANDS = {
-        [1] = {
-            {"Windmill",         Vector3.new(979.8, 16.5, 1429.0)},
-            {"Marine Starter",   Vector3.new(-2566.4, 6.9, 2045.3)},
-            {"Middle Town",      Vector3.new(-690.3, 15.1, 1582.2)},
-            {"Jungle",           Vector3.new(-1612.8, 37.0, 149.1)},
-            {"Pirate Village",   Vector3.new(-1181.3, 4.8, 3803.5)},
-            {"Desert",           Vector3.new(944.2, 20.9, 4373.3)},
-            {"Snow Island",      Vector3.new(1347.8, 104.7, -1319.7)},
-            {"MarineFord",       Vector3.new(-4914.8, 51.0, 4281.0)},
-            {"Colosseum",        Vector3.new(-1427.6, 7.3, -2792.8)},
-            {"Sky Island 1",     Vector3.new(-4869.1, 733.5, -2667.0)},
-            {"Sky Island 2",     Vector3.new(-4607.8, 872.5, -1667.6)},
-            {"Sky Island 3",     Vector3.new(-7894.6, 5547.1, -380.3)},
-            {"Prison",           Vector3.new(4875.3, 5.7, 734.9)},
-            {"Magma Village",    Vector3.new(-5247.7, 12.9, 8505.0)},
-            {"Underwater City",  Vector3.new(61163.9, 11.7, 1819.8)},
-            {"Fountain City",    Vector3.new(5127.1, 59.5, 4105.4)},
-        },
-        [2] = {
-            {"Cafe",             Vector3.new(-379.6, 73.0, 297.4)},
-            {"Factory",          Vector3.new(295.0, 73.0, -56.0)},
-            {"Green Zone",       Vector3.new(-2448.5, 73.0, -3210.6)},
-            {"Graveyard",        Vector3.new(-5622.0, 492.2, -778.9)},
-            {"Snow Mountain",    Vector3.new(753.1, 408.2, -5274.6)},
-            {"Hot and Cold",     Vector3.new(-6127.6, 15.9, -5040.3)},
-            {"Cursed Ship",      Vector3.new(923.2, 125.1, 32885.9)},
-            {"Ice Castle",       Vector3.new(6148.4, 294.4, -6741.1)},
-            {"Forgotten Island", Vector3.new(-3032.2, 317.9, -10075.4)},
-            {"Usoap Island",     Vector3.new(4816.3, 8.5, 2863.2)},
-            {"Mansion",          Vector3.new(2286.0, 15.0, 863.0)},
-            {"Raid Room",        Vector3.new(-6438.7, 250.6, -4501.5)},
-        },
-        [3] = {
-            {"Port Town",        Vector3.new(-290.0, 43.0, 5583.0)},
-            {"Hydra Island",     Vector3.new(5228.9, 603.9, 345.0)},
-            {"Great Tree",       Vector3.new(2681.3, 1682.8, -7190.0)},
-            {"Floating Turtle",  Vector3.new(-13274.5, 531.8, -7579.2)},
-            {"Deep Forest",      Vector3.new(-10919.3, 331.8, -8637.6)},
-            {"Haunted Castle",   HAUNTED_CASTLE_POS},
-            {"Castle on the Sea",Vector3.new(-5017.4, 314.8, -2823.0)},
-            {"Cake Island",      CAKE_ISLAND_POS},
-            {"Peanut Island",    Vector3.new(-2062.7, 50.5, -10232.6)},
-            {"Ice Cream Island", Vector3.new(-902.6, 79.9, -10988.8)},
-            {"Tiki Outpost",     Vector3.new(-16269.7, 25.2, 1373.7)},
-            {"Submerged Island", SUBMERGED_CENTER},
-        },
-    }
-
-    -- Đảo xuất hiện theo sự kiện (Sea 3): đọc trực tiếp từ workspace, có thì mới hiện
-    local DYNAMIC_ISLANDS = {
-        {"Mirage Island",     {"MysticIsland", "Mirage Island"}},
-        {"Prehistoric Island",{"PrehistoricIsland", "Prehistoric Island"}},
-        {"Kitsune Island",    {"KitsuneIsland", "Kitsune Island"}},
-    }
-
-    local seaIdx = World1 and 1 or (World2 and 2 or 3)
-
-    -- ===== UI overlay riêng =====
-    local espGui = Instance.new("ScreenGui")
-    espGui.Name = "MinhHubESP"
-    espGui.ResetOnSpawn = false
-    espGui.IgnoreGuiInset = true
-    espGui.DisplayOrder = 999990 -- thấp hơn menu chính để menu luôn nằm trên
-    espGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-    pcall(function()
-        if syn and type(syn) == "table" and syn.protect_gui then syn.protect_gui(espGui) end
-    end)
-    pcall(function()
-        local old = uiContainer:FindFirstChild("MinhHubESP")
-        if old then old:Destroy() end
-    end)
-    espGui.Parent = uiContainer
-
-    local hlFolder = Instance.new("Folder")
-    hlFolder.Name = "MinhHubESP_Highlights"
-    hlFolder.Parent = uiContainer
-
-    local COLORS = {
-        Pirates = Color3.fromRGB(255, 80, 80),
-        Marines = Color3.fromRGB(80, 150, 255),
-        Player  = Color3.fromRGB(255, 255, 255),
-        Fruit   = Color3.fromRGB(255, 120, 255),
-        Island  = Color3.fromRGB(90, 230, 255),
-        Event   = Color3.fromRGB(255, 200, 60),
-        Berry   = Color3.fromRGB(120, 255, 120),
-    }
-
-    -- entries[kind][key] = {label=TextLabel, hl=Highlight|nil, getPos=fn, text=string, color=Color3}
-    local entries = { Player = {}, Fruit = {}, Island = {}, Berry = {} }
-    local counts  = { Player = 0, Fruit = 0, Island = 0, Berry = 0 }
-
-    local function makeLabel(color)
-        local l = Instance.new("TextLabel")
-        l.AnchorPoint = Vector2.new(0.5, 1)
-        l.AutomaticSize = Enum.AutomaticSize.XY
-        l.Size = UDim2.new(0, 0, 0, 0)
-        l.BackgroundTransparency = 1
-        l.Font = Enum.Font.GothamBold
-        l.TextSize = 13
-        l.TextColor3 = color
-        l.TextStrokeTransparency = 0.25
-        l.TextStrokeColor3 = Color3.new(0, 0, 0)
-        l.Visible = false
-        l.Parent = espGui
-        return l
-    end
-
-    local function removeEntry(kind, key)
-        local e = entries[kind][key]
-        if not e then return end
-        if e.label then e.label:Destroy() end
-        if e.hl then e.hl:Destroy() end
-        entries[kind][key] = nil
-    end
-
-    local function clearKind(kind)
-        for key in pairs(entries[kind]) do removeEntry(kind, key) end
-        counts[kind] = 0
-    end
-
-    -- Tạo / cập nhật 1 mục ESP
-    local function upsert(kind, key, getPos, text, color, adorneeForHL)
-        local e = entries[kind][key]
-        if not e then
-            e = { label = makeLabel(color), getPos = getPos }
-            entries[kind][key] = e
-        end
-        e.getPos = getPos
-        e.text   = text
-        e.color  = color
-        e.label.TextColor3 = color
-
-        local wantHL = _G.ESP_Highlight and adorneeForHL ~= nil
-        if wantHL and not e.hl then
-            local hl = Instance.new("Highlight")
-            hl.FillTransparency = 0.75
-            hl.OutlineTransparency = 0
-            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-            hl.Parent = hlFolder
-            e.hl = hl
-        elseif not wantHL and e.hl then
-            e.hl:Destroy(); e.hl = nil
-        end
-        if e.hl then
-            e.hl.Adornee = adorneeForHL
-            e.hl.FillColor = color
-            e.hl.OutlineColor = color
-        end
-    end
-
-    local function myPos()
-        local c = LocalPlayer.Character
-        local r = c and c:FindFirstChild("HumanoidRootPart")
-        return r and r.Position
-    end
-
-    -- ===== Thu thập dữ liệu (chạy mỗi 0.5s, không chạy mỗi frame) =====
-    local function collectPlayers()
-        local seen = {}
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                local char = plr.Character
-                local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
-                local hum  = char and char:FindFirstChildOfClass("Humanoid")
-                if head and hum and hum.Health > 0 then
-                    seen[plr] = true
-                    local lvl = ""
-                    pcall(function()
-                        local d = plr:FindFirstChild("Data")
-                        if d and d:FindFirstChild("Level") then lvl = " [Lv." .. tostring(d.Level.Value) .. "]" end
-                    end)
-                    local color = COLORS.Player
-                    pcall(function()
-                        if plr.Team and COLORS[plr.Team.Name] then color = COLORS[plr.Team.Name] end
-                    end)
-                    local hp = math.floor(hum.Health / math.max(hum.MaxHealth, 1) * 100)
-                    upsert("Player", plr,
-                        function() return head.Position + Vector3.new(0, 2.5, 0) end,
-                        plr.DisplayName .. lvl .. "  " .. hp .. "% HP", color, char)
-                end
-            end
-        end
-        for plr in pairs(entries.Player) do
-            if not seen[plr] then removeEntry("Player", plr) end
-        end
-    end
-
-    local function collectFruits()
-        local seen = {}
-        for _, obj in ipairs(workspace:GetChildren()) do
-            if (obj:IsA("Tool") or obj:IsA("Model"))
-                and string.find(string.lower(obj.Name), "fruit", 1, true)
-                and not Players:GetPlayerFromCharacter(obj) then
-                local handle = obj:FindFirstChild("Handle")
-                if handle and handle:IsA("BasePart") then
-                    seen[obj] = true
-                    upsert("Fruit", obj,
-                        function() return handle.Position + Vector3.new(0, 3, 0) end,
-                        "🍎 " .. obj.Name, COLORS.Fruit, obj)
-                end
-            end
-        end
-        for obj in pairs(entries.Fruit) do
-            if not seen[obj] or not obj.Parent then removeEntry("Fruit", obj) end
-        end
-    end
-
-    local function collectIslands()
-        local seen = {}
-        local locations = workspace:FindFirstChild("_WorldOrigin")
-            and workspace._WorldOrigin:FindFirstChild("Locations")
-
-        for _, info in ipairs(ESP_ISLANDS[seaIdx] or {}) do
-            local name, pos = info[1], info[2]
-            -- ưu tiên vị trí thật nếu có đảo cùng tên trong Locations
-            local live = locations and locations:FindFirstChild(name)
-            if live then
-                local okPv, cf = pcall(function() return live:GetPivot() end)
-                if okPv and cf then pos = cf.Position end
-            end
-            seen[name] = true
-            upsert("Island", name, function() return pos + Vector3.new(0, 40, 0) end,
-                "🏝 " .. name, COLORS.Island, nil)
-        end
-
-        -- đảo sự kiện (chỉ hiện khi đang tồn tại)
-        for _, info in ipairs(DYNAMIC_ISLANDS) do
-            local label, names = info[1], info[2]
-            local found
-            for _, nm in ipairs(names) do
-                found = (locations and locations:FindFirstChild(nm))
-                    or (workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild(nm))
-                if found then break end
-            end
-            if found then
-                seen[label] = true
-                upsert("Island", label, function()
-                    local okPv, cf = pcall(function() return found:GetPivot() end)
-                    return (okPv and cf and cf.Position or Vector3.zero) + Vector3.new(0, 80, 0)
-                end, "⭐ " .. label, COLORS.Event, nil)
-            end
-        end
-
-        for name in pairs(entries.Island) do
-            if not seen[name] then removeEntry("Island", name) end
-        end
-    end
-
-
-    local collectors = {
-        { "Player", "ESP_Player", collectPlayers },
-        { "Fruit",  "ESP_Fruit",  collectFruits  },
-        { "Island", "ESP_Island", collectIslands },
-    }
-
-    _G.MHSpawn(function()
-        while task.wait(0.5) do
-            for _, c in ipairs(collectors) do
-                local kind, flag, fn = c[1], c[2], c[3]
-                if _G[flag] then
-                    pcall(fn)
-                elseif next(entries[kind]) then
-                    clearKind(kind) -- tắt ESP: xoá sạch nhãn & viền
-                end
-                local n = 0
-                for _ in pairs(entries[kind]) do n = n + 1 end
-                counts[kind] = n
-            end
-        end
-    end)
-
-    -- ===== Vẽ nhãn mỗi frame =====
-    RunService.RenderStepped:Connect(function()
-        Camera = workspace.CurrentCamera or Camera
-        if not Camera then return end
-        if not (_G.ESP_Player or _G.ESP_Fruit or _G.ESP_Island) then return end -- tắt hết ESP: không tốn CPU
-        local me = myPos()
-        local maxD = tonumber(_G.ESP_MaxDist) or math.huge
-
-        for _, bucket in pairs(entries) do
-            for _, e in pairs(bucket) do
-                local okPos, pos = pcall(e.getPos)
-                if okPos and pos then
-                    local screen, onScreen = Camera:WorldToViewportPoint(pos)
-                    local dist = me and (pos - me).Magnitude or (pos - Camera.CFrame.Position).Magnitude
-                    if onScreen and screen.Z > 0 and dist <= maxD then
-                        e.label.Position = UDim2.fromOffset(screen.X, screen.Y)
-                        local dm = math.floor(dist)
-                        if e._lt ~= e.text or e._ld ~= dm then   -- chỉ cập nhật chữ khi đổi (đỡ tạo chuỗi mỗi frame)
-                            e._lt, e._ld = e.text, dm
-                            e.label.Text = string.format("%s\n[%d m]", e.text, dm)
-                        end
-                        if not e.label.Visible then e.label.Visible = true end
-                    elseif e.label.Visible then
-                        e.label.Visible = false
-                    end
-                elseif e.label.Visible then
-                    e.label.Visible = false
-                end
-            end
-        end
-    end)
-
-    -- ===== TAB ESP trong menu =====
-    local espPage = createTab("ESP", "👁️", false)
-    -- đưa tab ESP lên trước tab Config trong sidebar
-    pcall(function()
-        tabs["ESP"].Button.LayoutOrder = 1
-        if tabs["Config"] then tabs["Config"].Button.LayoutOrder = 2 end
-    end)
-
-    createToggleFeature(espPage, "ESPPlayerToggle", "ESP Player", "Show other players’ names, level, health, and distance (red: Pirates, blue: Marines)", 1, _G.ESP_Player, function(state)
-        _G.ESP_Player = state
-    end)
-    createToggleFeature(espPage, "ESPFruitToggle", "ESP Fruit", "Show the names and distances of dropped Devil Fruits", 2, _G.ESP_Fruit, function(state)
-        _G.ESP_Fruit = state
-    end)
-    createToggleFeature(espPage, "ESPIslandToggle", "ESP Island (Sea " .. seaIdx .. ")", "Show names and distances of islands in the current Sea, including event islands", 3, _G.ESP_Island, function(state)
-        _G.ESP_Island = state
-    end)
-    createToggleFeature(espPage, "ESPHighlightToggle", "ESP Highlight", "Show through-wall highlights for players and fruits (disable if performance drops)", 5, _G.ESP_Highlight, function(state)
-        _G.ESP_Highlight = state
-        for _, kind in ipairs({"Player", "Fruit"}) do
-            for _, e in pairs(entries[kind]) do
-                if not state and e.hl then e.hl:Destroy(); e.hl = nil end
-            end
-        end
-    end)
-
-    -- Thẻ thống kê số lượng đang hiển thị
-    local statCard = Instance.new("Frame")
-    statCard.Size = UDim2.new(1, 0, 0, 34)
-    statCard.BackgroundColor3 = BANANA_CARD
-    statCard.LayoutOrder = 6
-    statCard.Parent = espPage
-    addCorner(statCard, 8)
-    addStroke(statCard, BANANA_CARD_BORDER, 1)
-
-    local statText = Instance.new("TextLabel")
-    statText.Size = UDim2.new(1, -24, 1, 0)
-    statText.Position = UDim2.new(0, 12, 0, 0)
-    statText.BackgroundTransparency = 1
-    statText.TextColor3 = Color3.fromRGB(190, 190, 200)
-    statText.TextSize = 11
-    statText.Font = Enum.Font.Gotham
-    statText.TextXAlignment = Enum.TextXAlignment.Left
-    statText.Parent = statCard
-
-    _G.MHSpawn(function()
-        while statText.Parent do
-            statText.Text = string.format("👁 Player: %d  |  Fruits: %d  |  Islands: %d",
-                counts.Player, counts.Fruit, counts.Island)
-            task.wait(0.5)
-        end
-    end)
-end)()
 
 -- LOGIC AUTO RANDOM BONES & STORE FRUIT
 -- Có cooldown giữa các lần đổi Bones để tránh spam remote; server vẫn tự xác thực số Bones cần thiết.
@@ -11681,59 +9369,6 @@ function FA.snapshot()
 end
 
 -- =========================================================--
---            TÍNH NĂNG GOM QUÁI MƯỢT MÀ                    --
--- =========================================================--
-local __bringLast, __simLast = 0, 0
-RunService.Heartbeat:Connect(function(deltaTime)
-    if RAID_FIXED.killAuraActive then return end
-    if not bringMobsEnabled or not targetEnemy or type(targetEnemy) ~= "userdata" or not targetEnemy:FindFirstChild("HumanoidRootPart") then return end
-    local __now = os.clock()
-    -- Không quét và cập nhật physics quái ở mọi frame: giảm tải khi farm bằng Melee/Sword.
-    if __now - __bringLast < 0.075 then return end
-    __bringLast = __now
-    if targetEnemy:FindFirstChild("Humanoid") and targetEnemy.Humanoid.Health <= 0 then return end
-
-    local targetHRP = targetEnemy.HumanoidRootPart
-    local enemiesFolder = workspace:FindFirstChild("Enemies") or workspace
-    local broughtCount = 0
-
-    if __now - __simLast > 3 then
-        __simLast = __now
-        pcall(function()
-            if sethiddenproperty then
-                sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
-            end
-        end)
-    end
-
-    for _, snapE in ipairs(FA.snapshot()) do
-        local mob = snapE.model
-        if broughtCount >= (math.max(maxBringCount, maxAttackTargets) - 1) then break end
-
-        if mob ~= targetEnemy and mob:FindFirstChild("HumanoidRootPart") and mob:FindFirstChild("Humanoid") and mob.Humanoid.Health > 0 then
-            if not isMobBoss(mob.Name) then
-                local mobHrp = mob.HumanoidRootPart
-                local dist = (mobHrp.Position - targetHRP.Position).Magnitude
-
-                if dist <= bringRadius then
-                    mobHrp.CanCollide = false
-                    mobHrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-                    mobHrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-                    mob.Humanoid.PlatformStand = true
-                    mob.Humanoid.WalkSpeed = 0
-                    mob.Humanoid.JumpPower = 0
-
-                    local targetFlatCF = CFrame.new(targetHRP.Position.X, mobHrp.Position.Y, targetHRP.Position.Z)
-                    mobHrp.CFrame = mobHrp.CFrame:Lerp(targetFlatCF, math.clamp(deltaTime * 12, 0, 1))
-
-                    broughtCount = broughtCount + 1
-                end
-            end
-        end
-    end
-end)
-
--- =========================================================--
 --     FAST ATTACK V3: ĐÁNH NHIỀU MOB CÙNG LÚC (mặc định 2)   --
 -- =========================================================--
 local RegisterAttack, RegisterHit, THit
@@ -11829,9 +9464,6 @@ local lastAttackTime = 0
 
 -- FIX: số mob đánh cùng lúc lấy từ cài đặt "Fast Attack Targets" (mặc định 2) thay vì hằng số cố định.
 local function getAttackLimit()
-    if RAID_FIXED.killAuraActive then
-        return RAID_FIXED.killAuraMaxTargets
-    end
     return math.clamp(math.floor(tonumber(maxAttackTargets) or 2), 1, 6)
 end
 
@@ -11877,7 +9509,7 @@ local function getAliveAttackTargets(maxTargets)
     local enemiesFolder = workspace:FindFirstChild("Enemies")
     local candidates = {}
     local seenModels = {}
-    local maxAttackDistance = RAID_FIXED.killAuraActive and RAID_FIXED.killAuraRadius or attackRadius
+    local maxAttackDistance = attackRadius
 
     -- Cake Prince có thể nằm sâu bên trong Folder/Model trong Enemies.
     -- Bản cũ chỉ quét GetChildren(), nên script có thể bay tới boss nhưng Fast Attack
@@ -11940,9 +9572,6 @@ end
 function FA.isFarming()
     return autoFarmEnabled
         or autoFarmMaterialEnabled
-        or autoRaidEnabled
-        or _G.Dungeon
-        or _G.AutoLawRaid
         or _G.AutoUnlockSeaBusy
         or _G.PirateRaidFarm
         or _G.EliteHunter
@@ -12387,16 +10016,11 @@ local function performFastAttackV3()
         fruitM1 = FA.fruitM1(tool, hrp, aim)
     end
 
-    -- Súng: thử remote bắn riêng; không kết hợp thêm click ảo dư thừa.
-    local gunM1 = false
-    if tool and not fruitM1 then
-        gunM1 = FA.gunM1(tool, hrp, targets)
-    end
-
+    -- Súng v2: chỉ gọi 1 lần mỗi vòng, tự chọn mục tiêu trong tầm
     local isGunTool = FA.isGunTool(tool)
-    -- Auto Click Súng: click chuột ảo vào quái (chạy nền để không chặn vòng Fast Attack)
-    if tool and isGunTool and FA.gunClickEnabled then
-        _G.MHSpawn(function() pcall(FA.gunClick, tool, targets) end)
+    local gunM1 = false
+    if tool and not fruitM1 and isGunTool then
+        gunM1 = FA.gunM1(tool, hrp, targets)
     end
     local hasCombatRemote = (RegisterHit ~= nil) or (THit ~= nil)
     -- Khi RegisterHit/THit có sẵn, dùng một luồng đánh qua remote. Tránh gọi Activate +
@@ -12463,6 +10087,37 @@ function FA.hoverH()
     return h
 end
 
+-- Lấy vị trí đứng theo Select Type Farm.
+-- Behind dùng hướng nhìn của mục tiêu; với waypoint Vector3 chưa có hướng, fallback về Above.
+function FA.getFarmPosition(target, height)
+    local targetRoot = target
+    if typeof(targetRoot) == "Instance" and targetRoot:IsA("Model") then
+        targetRoot = targetRoot:FindFirstChild("HumanoidRootPart")
+    end
+
+    local position
+    local lookVector
+    if typeof(targetRoot) == "Instance" and targetRoot:IsA("BasePart") then
+        position = targetRoot.Position
+        lookVector = targetRoot.CFrame.LookVector
+    elseif typeof(targetRoot) == "Vector3" then
+        position = targetRoot
+    else
+        return nil
+    end
+
+    local h = tonumber(height)
+    if h == nil then h = FA.hoverH() end
+
+    local farmType = _G.MHFarmType or "Above"
+    if farmType == "Behind" and lookVector then
+        return position - lookVector * 6 + Vector3.new(0, 3, 0)
+    elseif farmType == "Below" then
+        return position - Vector3.new(0, h, 0)
+    end
+    return position + Vector3.new(0, h, 0)
+end
+
 -- Đứng trên đầu quái MƯỢT, không rung màn hình:
 --  * giữ nguyên hướng nhân vật (chỉ xoay quanh trục Y), không copy hướng quay của quái
 --  * vùng chết ~1.5 studs: lệch nhỏ thì không chỉnh (trước đây chỉnh 20 lần/giây làm camera rung)
@@ -12482,7 +10137,7 @@ end
 --   (1) phát hiện quái/boss gần đó đang tung chiêu (animation hành động không lặp), hoặc
 --   (2) vừa bị mất máu đột ngột, hoặc
 --   (3) máu thấp (< 30%) -> bay cao hơn tới khi hồi lại > 55%.
--- Cách làm: bọc FA.hoverH() cộng thêm độ cao; mọi chế độ farm đang dùng FA.hoverH() (Auto Farm, Boss, Elite, Tyrant, Law Raid...)
+-- Cách làm: bọc FA.hoverH() cộng thêm độ cao; mọi chế độ farm đang dùng FA.hoverH() (Auto Farm, Boss, Elite, Tyrant, Pirate Raid...)
 -- đều tự hưởng. Chỉnh được bằng _G.DodgeExtraHeight (mặc định 45) và _G.DodgeSeconds (mặc định 1.2).
 ;(function()
     local DG = { until_ = 0, low = false, lastHp = nil, status = "off" }
@@ -12825,7 +10480,7 @@ RunService.Heartbeat:Connect(function()
         local bh = boss:FindFirstChild("HumanoidRootPart")
         if bh then
             local h = FA.hoverH()
-            local pos = bh.Position + Vector3.new(0, h, 0)
+            local pos = FA.getFarmPosition(bh, h)
             if (hrp.Position - pos).Magnitude <= 100 then
                 hrp.CFrame = CFrame.new(pos)
                 hrp.AssemblyLinearVelocity = Vector3.zero
@@ -12881,7 +10536,7 @@ _G.MHSpawn(function()
                         targetEnemy = boss
 
                         local h = FA.hoverH()
-                        local targetPos = bh.Position + Vector3.new(0, h, 0)
+                        local targetPos = FA.getFarmPosition(bh, h)
                         local dist = (hrp.Position - targetPos).Magnitude
                         EH.targetDistance = dist
 
@@ -12904,7 +10559,7 @@ _G.MHSpawn(function()
                                         local root = boss:FindFirstChild("HumanoidRootPart")
                                         local liveHum = boss:FindFirstChildOfClass("Humanoid")
                                         if not root or not liveHum or liveHum.Health <= 0 then return nil end
-                                        return root.Position + Vector3.new(0, h, 0)
+                                        return FA.getFarmPosition(root, h)
                                     end,
                                     math.max(tonumber(flySpeed) or 190, 220),
                                     function()
@@ -12914,8 +10569,6 @@ _G.MHSpawn(function()
                                             and bHum.Health > 0
                                             and not _G.FruitPickupBusy
                                             and not _G.PirateRaidBusy
-                                            and not RAID_FIXED.running
-                                            and not RAID_FIXED.starting
                                     end,
                                     22
                                 )
@@ -12926,7 +10579,7 @@ _G.MHSpawn(function()
                                     currentFlyTween = TweenService:Create(
                                         hrp,
                                         TweenInfo.new(math.max(0.15, dist / math.max(tonumber(flySpeed) or 190, 1)), Enum.EasingStyle.Linear),
-                                        {CFrame = CFrame.new(fresh.Position + Vector3.new(0, h, 0))}
+                                        {CFrame = CFrame.new(FA.getFarmPosition(fresh, h))}
                                     )
                                     currentFlyTween:Play()
                                 end
@@ -13107,7 +10760,7 @@ RunService.Heartbeat:Connect(function(dt)
         local mh = m:FindFirstChild("HumanoidRootPart")
         if mh then
             local h = FA.hoverH()
-            goal = mh.Position + Vector3.new(0, h, 0)
+            goal = FA.getFarmPosition(mh, h)
         end
     end
     goal = goal or TY.goal or TY.hold
@@ -13297,129 +10950,6 @@ _G.MHSpawn(function()
     end
 end)
 
--- [MỚI] AUTO LAW RAID (SEA 2): công tắc "Auto Law Raid" ở tab Raid trước đây chỉ gán cờ _G.AutoLawRaid mà không có logic.
--- Quy trình: nếu Boss "Order" (Law) chưa xuất hiện -> mua Microchip, bay tới đảo Raid (Circle Island) và bấm nút RaidSummon.
--- Khi Order xuất hiện -> bay tới, treo trên đầu và đánh bằng Fast Attack. LƯU Ý: tên remote/nút có thể thay đổi theo bản game.
-;(function()
-    local LAW = { status = "Disabled", lastBuy = 0, lastClick = 0, hover = nil, goal = nil }
-    _G.MHLaw = LAW
-
-    local function findOrder()
-        local ef = workspace:FindFirstChild("Enemies")
-        if not ef then return nil end
-        for _, m in ipairs(ef:GetChildren()) do
-            if string.lower(m.Name) == "order" then
-                local hum = m:FindFirstChildOfClass("Humanoid")
-                local hrp = m:FindFirstChild("HumanoidRootPart")
-                if hum and hrp and hum.Health > 0 then return m end
-            end
-        end
-        return nil
-    end
-
-    local function hasChip()
-        for _, c in ipairs({LocalPlayer.Backpack, LocalPlayer.Character}) do
-            if c and (c:FindFirstChild("Microchip") or c:FindFirstChild("Special Microchip")) then return true end
-        end
-        return false
-    end
-
-    -- Tìm ClickDetector của nút triệu hồi Order trên Circle Island (không lấy RaidSummon2 của Raid thường)
-    local function findLawButton()
-        local map = workspace:FindFirstChild("Map")
-        local circle = map and map:FindFirstChild("CircleIsland")
-        local summon = circle and circle:FindFirstChild("RaidSummon")
-        if not summon then return nil end
-        local det = summon:FindFirstChildWhichIsA("ClickDetector", true)
-        return det
-    end
-
-    -- Bám mục tiêu / bay tới điểm (cùng kiểu với Tyrant/Elite)
-    RunService.Heartbeat:Connect(function(dt)
-        if not _G.AutoLawRaid then return end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then return end
-        local goal
-        local m = LAW.hover
-        if m and m.Parent then
-            local mh = m:FindFirstChild("HumanoidRootPart")
-            if mh then goal = mh.Position + Vector3.new(0, FA.hoverH(), 0) end
-        end
-        goal = goal or LAW.goal
-        if not goal then return end
-        local cur = hrp.Position
-        local delta = goal - cur
-        local dist = delta.Magnitude
-        local newPos
-        if dist <= 1.5 then newPos = goal
-        else newPos = cur + delta.Unit * math.min(dist, (flySpeed or 190) * math.min(dt, 0.05)) end
-        hrp.CFrame = (hrp.CFrame - hrp.CFrame.Position) + newPos
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end)
-
-    _G.MHSpawn(function()
-        while task.wait(0.25) do
-            if _G.AutoLawRaid and World2 then
-                pcall(function()
-                    local char = LocalPlayer.Character
-                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                    local hum = char and char:FindFirstChildOfClass("Humanoid")
-                    if not hrp or not hum or hum.Health <= 0 then LAW.hover = nil; LAW.goal = nil; return end
-                    if currentFlyTween then pcall(function() currentFlyTween:Cancel() end); currentFlyTween = nil end
-                    pcall(equipSelectedWeapon)
-
-                    local boss = findOrder()
-                    if boss then
-                        LAW.hover = boss; LAW.goal = nil
-                        targetEnemy = boss
-                        LAW.status = "Fighting Order (Law)"
-                        return
-                    end
-                    LAW.hover = nil
-                    targetEnemy = nil
-
-                    local det = findLawButton()
-                    if not det then
-                        -- nút chưa được stream: yêu cầu server tải map quanh Circle Island rồi bay tới
-                        local pos = Vector3.new(-5400, 315, -2700)
-                        _G.MHSpawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(pos) end) end)
-                        LAW.goal = pos
-                        LAW.status = "Flying to Circle Island..."
-                        return
-                    end
-                    local btn = det.Parent
-                    local bpos = btn:IsA("BasePart") and btn.Position or (btn:FindFirstChildWhichIsA("BasePart", true) or hrp).Position
-                    LAW.goal = bpos + Vector3.new(0, 4, 0)
-
-                    if not hasChip() and tick() - LAW.lastBuy > 12 then
-                        LAW.lastBuy = tick()
-                        local commF = getCommF()
-                        if commF then
-                            LAW.status = "Buying Microchip..."
-                            pcall(function() commF:InvokeServer("BlackbeardReward", "Microchip", "2") end)
-                        end
-                    end
-
-                    if (hrp.Position - bpos).Magnitude <= 20 then
-                        if tick() - LAW.lastClick > 3 then
-                            LAW.lastClick = tick()
-                            LAW.status = "Summoning Order..."
-                            if fireclickdetector then pcall(function() fireclickdetector(det) end) end
-                        end
-                    else
-                        LAW.status = "Flying to Law summon button..."
-                    end
-                end)
-            else
-                LAW.hover = nil; LAW.goal = nil
-                if LAW.status ~= "Disabled" then LAW.status = "Disabled" end
-            end
-        end
-    end)
-end)()
-
 -- [MỚI] AUTO UNLOCK SEA (A-Z): tự cày level + làm nhiệm vụ để lên Sea 2 (Second Sea) hoặc Sea 3 (Third Sea).
 --   Sea 1 -> Sea 2: cần Lv 700. Farm level -> nhận Key từ Detective -> mở cửa Ice Castle -> hạ Ice Admiral -> TravelDressrosa.
 --   Sea 2 -> Sea 3: cần Lv 1500. Farm level -> ZQuestProgress Begin -> hạ Don Swan -> TravelZou.
@@ -13492,7 +11022,7 @@ end)()
         return ok and res or nil
     end
 
-    -- Bám mục tiêu / bay tới điểm (cùng kiểu Tyrant / Law Raid)
+    -- Bám mục tiêu / bay tới điểm (cùng kiểu Tyrant)
     RunService.Heartbeat:Connect(function(dt)
         if not _G.AutoUnlockSeaBusy then return end
         local char = LocalPlayer.Character
@@ -13502,7 +11032,7 @@ end)()
         local m = SEA.hover
         if m and m.Parent then
             local mh = m:FindFirstChild("HumanoidRootPart")
-            if mh then goal = mh.Position + Vector3.new(0, FA.hoverH(), 0) end
+            if mh then goal = FA.getFarmPosition(mh, FA.hoverH()) end
         end
         goal = goal or SEA.goal
         if not goal then return end
@@ -13636,14 +11166,11 @@ end)()
         _G.AutoUnlockSea = state
         if state then
             SEA.bossSeen = false; SEA.tried = false; SEA.lastTravel = 0; SEA.lastQuest = 0
-            for _, id in ipairs({"AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoRaidToggle", "AutoEliteHunterToggle", "AutoLawRaidToggle"}) do
+            for _, id in ipairs({"AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle"}) do
                 if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
             end
             autoFarmMaterialEnabled = false
-            autoRaidEnabled = false
-            _G.Dungeon = false
-            _G.AutoLawRaid = false
-        else
+                else
             _G.AutoUnlockSeaBusy = false
             SEA.hover = nil; SEA.goal = nil
             targetEnemy = nil
@@ -13673,8 +11200,8 @@ end)
 -- Lâu đài không có quái thường trú nên MỌI quái trong workspace.Enemies nằm gần lâu đài chính là hải tặc của sự kiện.
 -- Cách chạy:
 --   * Nghe thông báo "Pirates have been spotted approaching the castle!" -> bay thẳng tới lâu đài chờ sẵn.
---   * Có hải tặc -> tạm dừng các chế độ farm khác, bay thẳng tới con gần nhất, treo trên đầu và đánh (dùng Fast Attack
---     + Bring Mob có sẵn). Hết hải tặc vẫn chờ 25 giây vì con cuối chỉ xuất hiện sau khi dọn xong đợt đầu.
+--   * Có hải tặc -> tạm dừng các chế độ farm khác, bay thẳng tới con gần nhất, treo trên đầu và đánh bằng Fast Attack.
+--     Hết hải tặc vẫn chờ 25 giây vì con cuối chỉ xuất hiện sau khi dọn xong đợt đầu.
 --   * Kết thúc -> trả quyền điều khiển, Auto Farm thường tự chạy lại.
 ;(function()
     local CASTLE_FALLBACK = Vector3.new(-5278, 314, -2898)  -- giữa sân lâu đài và khu nút Raid (gần đúng)
@@ -13706,7 +11233,7 @@ end)
         return CASTLE_FALLBACK
     end
 
-    -- Hải tặc đang sống quanh lâu đài (bỏ qua boss Raid rip_indra vì phải đánh theo đội)
+    -- Hải tặc đang sống quanh lâu đài (bỏ qua boss rip_indra vì phải đánh theo đội)
     local function pirates(center)
         local list = {}
         local folder = workspace:FindFirstChild("Enemies")
@@ -13763,14 +11290,13 @@ end)
         end)
     end
 
-    local function raidOrFruitBusy()
-        return RAID_FIXED.running or RAID_FIXED.starting or autoRaidEnabled or _G.Dungeon
-            or _G.BuyMeleeActive == true or _G.FruitPickupBusy == true
+    local function pirateBusy()
+        return _G.BuyMeleeActive == true or _G.FruitPickupBusy == true
             or not Q.SmartController.canRun("pirate")
     end
 
     local function wanted()
-        return _G.PirateRaidFarm and not raidOrFruitBusy()
+        return _G.PirateRaidFarm and not pirateBusy()
     end
 
     _G.MHSpawn(function()
@@ -13780,9 +11306,8 @@ end)
             setStatus("Disabled")
         elseif not World3 then
             setStatus("⚠️ Pirate Raid chỉ có ở Sea 3")
-        elseif raidOrFruitBusy() then
+        elseif pirateBusy() then
             if engaged then release() end
-            setStatus("Yielding to Raid / fruit collection")
         else
             local ok, err = pcall(function()
                 local char = LocalPlayer.Character
@@ -13803,11 +11328,11 @@ end)
                         local d = (e.hrp.Position - hrp.Position).Magnitude
                         if not bestD or d < bestD then best, bestD = e, d end
                     end
-                    targetEnemy = best.model  -- Bring Mob & Fast Attack có sẵn dùng làm mục tiêu chính
+                    targetEnemy = best.model  -- Fast Attack dùng mục tiêu này làm mục tiêu chính
 
                     pcall(equipSelectedWeapon)
                     local height = FA.hoverH()
-                    local function above() return best.hrp.Position + Vector3.new(0, height, 0) end
+                    local function above() return FA.getFarmPosition(best.hrp, height) end
                     setStatus(string.format("⚔️ Fighting pirates: %d con còn lại (%s)", #list, best.model.Name))
 
                     if (hrp.Position - above()).Magnitude > 120 then
@@ -13937,8 +11462,13 @@ _G.MHSpawn(function()
 
                     if enemy and enemy:FindFirstChild("HumanoidRootPart") then
                         local enemyHrp = enemy.HumanoidRootPart
+                        if _G.MHBringMobsAt then
+                            pcall(_G.MHBringMobsAt, enemyHrp.Position, function(otherMob)
+                                return otherMob ~= enemy
+                            end)
+                        end
 
-                        local targetPos = enemyHrp.Position + Vector3.new(0, heightOffset, 0)
+                        local targetPos = FA.getFarmPosition(enemyHrp, heightOffset)
                         local _, yaw, _ = enemyHrp.CFrame:ToOrientation()
                         local targetCFrame = CFrame.new(targetPos) * CFrame.fromOrientation(0, yaw, 0)
                         local distance = (hrp.Position - targetPos).Magnitude
@@ -13971,7 +11501,7 @@ _G.MHSpawn(function()
 
                             if MatFarm.enterIfNeeded(hrp, currentTargetPoint) then return end
 
-                            local standPos = currentTargetPoint + Vector3.new(0, heightOffset, 0)
+                            local standPos = FA.getFarmPosition(currentTargetPoint, heightOffset)
                             local distToMat = (hrp.Position - standPos).Magnitude
 
                             if distToMat > 15 then
@@ -14004,7 +11534,7 @@ end)
 -- nhân vật mới -> đứng yên. Giờ mỗi lần hồi sinh sẽ xoá sạch trạng thái bay & mục tiêu để farm tự chạy lại.
 function FA.resetFlightState()
     if currentFlyTween then pcall(function() currentFlyTween:Cancel() end); currentFlyTween = nil end
-    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+    if currentMoveTween then pcall(function() currentMoveTween:Cancel() end); currentMoveTween = nil end
     targetEnemy = nil
     EH.hoverBoss = nil; EH.goalPos = nil; EH.holdPos = nil; EH.flyBoss = nil; EH.wasLive = false
     -- Xoá mọi cờ "đang bận" / đang bay còn sót từ nhân vật cũ (nếu không các chức năng sẽ đứng yên sau khi reset)
@@ -14061,9 +11591,9 @@ function FA.watchDeath(char)
             end
         end
 
-        _G.LastDeathInfo = string.format("Chết tại (%.0f, %.0f, %.0f) | farm=%s elite=%s raid=%s",
+        _G.LastDeathInfo = string.format("Chết tại (%.0f, %.0f, %.0f) | farm=%s elite=%s",
             pos and pos.X or 0, pos and pos.Y or 0, pos and pos.Z or 0,
-            tostring(autoFarmEnabled), tostring(_G.EliteHunter), tostring(autoRaidEnabled))
+            tostring(autoFarmEnabled), tostring(_G.EliteHunter))
         print("[AutoFarm]", _G.LastDeathInfo)
     end)
 end
@@ -14304,7 +11834,13 @@ _G.MHSpawn(function()
                         if autoQuestEnabled and World3 then ClaimBonesQuest() end
                     end
 
-                    local enemy = getTargetEnemy()
+                    local enemy
+                    if selectedFarmTarget == "Auto Level" and Q.pickLevelTarget then
+                        local okPick, pick = pcall(Q.pickLevelTarget, hrp and hrp.Position)
+                        if okPick then enemy = pick else enemy = getTargetEnemy() end
+                    else
+                        enemy = getTargetEnemy()
+                    end
                     -- Bắt boss ngay trong vòng farm chính (không đợi lần kiểm tra remote 4 giây).
                     if selectedFarmTarget == "Cake Prince" then
                         local liveCakeBoss = Q.FindLiveCakeBoss()
@@ -14392,8 +11928,13 @@ _G.MHSpawn(function()
                     
                     if enemy and enemy:FindFirstChild("HumanoidRootPart") then
                         local enemyHrp = enemy.HumanoidRootPart
+                        if _G.MHBringMobsAt then
+                            pcall(_G.MHBringMobsAt, enemyHrp.Position, function(otherMob)
+                                return otherMob ~= enemy
+                            end)
+                        end
 
-                        local targetPos = enemyHrp.Position + Vector3.new(0, heightOffset, 0)
+                        local targetPos = FA.getFarmPosition(enemyHrp, heightOffset)
                         local _, yaw, _ = enemyHrp.CFrame:ToOrientation()
                         local targetCFrame = CFrame.new(targetPos) * CFrame.fromOrientation(0, yaw, 0)
                         local distance = (hrp.Position - targetPos).Magnitude
@@ -14421,13 +11962,13 @@ _G.MHSpawn(function()
                             -- KHÔNG quay về cổng/Cake Land để tránh làm hỏng lượt đánh boss.
                             targetEnemy = nil
                             if currentFlyTween then currentFlyTween:Cancel(); currentFlyTween = nil end
-                            FA.hoverSet(hrp, Q.cakeLastBossPos + Vector3.new(0, heightOffset, 0))
+                            FA.hoverSet(hrp, FA.getFarmPosition(Q.cakeLastBossPos, heightOffset))
                             cakeStatusText.Text = "👑 Boss tạm thời mất — đang giữ vị trí chờ boss tải lại..."
                         elseif selectedFarmTarget == "Cake Prince" and Q.cakePortalTransitioned and cakePortalEntryAt > 0 then
                             targetEnemy = nil
                             if currentFlyTween then currentFlyTween:Cancel(); currentFlyTween = nil end
                             local holdPos = Q.cakePortalWaitPos or hrp.Position
-                            FA.hoverSet(hrp, holdPos + Vector3.new(0, heightOffset, 0))
+                            FA.hoverSet(hrp, FA.getFarmPosition(holdPos, heightOffset))
                             cakeStatusText.Text = "🚪 Đã qua cổng — đang chờ tải/tìm boss Cake Prince..."
                         else
                         local destinationPos = nil
@@ -14468,7 +12009,7 @@ _G.MHSpawn(function()
                             -- Khi cổng mở, bay tới đúng mặt cổng thay vì lơ lửng cao hơn nó.
                             local islandTargetPos = cakeGateEntry
                                 and (CAKE_PRINCE_GATE_POS + Vector3.new(0, 1.5, 0))
-                                or (destinationPos + Vector3.new(0, heightOffset, 0))
+                                or FA.getFarmPosition(destinationPos, heightOffset)
                             local distToIsland = (hrp.Position - islandTargetPos).Magnitude
                             
                             local approachThreshold = cakeGateEntry and 8 or 20
@@ -14503,21 +12044,21 @@ _G.MHSpawn(function()
             -- QUAN TRỌNG: lúc Shop đang bay mua võ, Auto Farm đã được tạm tắt.
             -- Không được để vòng lặp này hủy Tween bay tới cổng Underwater City mỗi 0.05 giây.
             -- Chỉ dọn Tween khi không có thao tác mua võ độc lập đang chạy.
-            if not autoFarmMaterialEnabled and not autoRaidEnabled and not _G.Dungeon
+            if not autoFarmMaterialEnabled
                 and not _G.BuyMeleeActive
                 and not _G.EliteHunter and not _G.EliteBusy
                 and not _G.TyrantFarm and not _G.TyrantSummon
-                and not _G.AutoLawRaid and not _G.PirateRaidBusy
+                and not _G.PirateRaidBusy
                 and not _G.AutoUnlockSeaBusy and not _G.FruitPickupBusy
                 and not (Q.DK and Q.DK.on) and not (Q.SB and Q.SB.on)
                 and not (Q.MeleeShop and Q.MeleeShop.running)
                 and not autoChestEnabled and not Q.flyingToExit
                 and not (Q.SUB and Q.SUB.force)
-                and not RAID_FIXED.running then
-                -- flyTo (nhận quest, Chest...) dùng currentRaidTween, vòng này trước đây không hủy nó.
-                if currentRaidTween then
-                    pcall(function() currentRaidTween:Cancel() end)
-                    currentRaidTween = nil
+                then
+                -- flyTo (nhận quest, Chest...) dùng currentMoveTween, vòng này trước đây không hủy nó.
+                if currentMoveTween then
+                    pcall(function() currentMoveTween:Cancel() end)
+                    currentMoveTween = nil
                 end
                 targetEnemy = nil
                 if currentFlyTween then
@@ -14709,13 +12250,11 @@ end
 
 -- Tắt mọi chế độ farm khác + cập nhật ô tick trên menu
 function Q.DK.stopFarms()
-    for _, nm in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoRaidToggle", "AutoEliteHunterToggle"}) do
+    for _, nm in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle"}) do
         if toggleUpdateFuncs[nm] then pcall(toggleUpdateFuncs[nm], false) end
     end
     autoFarmEnabled = false
     autoFarmMaterialEnabled = false
-    autoRaidEnabled = false
-    _G.Dungeon = false
     _G.EliteHunter = false
     _G.EliteBusy = false
 end
@@ -15794,7 +13333,6 @@ function Q.FS.mode()
     if _G.TyrantFarm or _G.TyrantSummon then
         return "🦅 Tyrant of the Skies: " .. tostring(TY.status), Color3.fromRGB(255, 120, 80)
     end
-    if _G.Dungeon or autoRaidEnabled then return "🌀 Running Raid", Color3.fromRGB(180, 120, 255) end
     if autoChestEnabled then return "📦 Đang farm Chest (Beli/Bạc/Vàng)", Color3.fromRGB(255, 215, 0) end
     if autoFarmMaterialEnabled then
         local mat = (selectedMaterialTarget ~= "" and selectedMaterialTarget) or "chưa chọn"
@@ -15925,6 +13463,7 @@ function Q.FS.target()
         info[#info + 1] = ("Quest %d/%d"):format(Q.lastCur, Q.lastTotal)
     end
     info[#info + 1] = "Lv." .. tostring(getLevel())
+    if Q.LF and Q.LF.note and Q.LF.note ~= "" then info[#info + 1] = Q.LF.note end
     local where
     if World3 and Q.submergedInside() then where = "Đảo dưới nước"
     elseif World1 then where = "Sea 1" elseif World2 then where = "Sea 2" else where = "Sea 3" end
@@ -16020,8 +13559,6 @@ _G.MHSpawn(function()
     selectedFarmTarget = "Auto Level"
     autoQuestEnabled = true
     autoFarmMaterialEnabled = false
-    autoRaidEnabled = false
-    _G.Dungeon = false
     autoFarmEnabled = true
 
     -- cập nhật hình ô tick trên menu
@@ -16418,7 +13955,7 @@ do
             end
         end)
 
-        tabs["Skills"].Button.LayoutOrder = 9   -- nằm sau tab ESP
+        tabs["Skills"].Button.LayoutOrder = 4   -- sau Config
     end)
     if not okSk then warn("[Skills] Lỗi tạo tab Skills:", errSk) end
 end
@@ -16658,9 +14195,9 @@ do
         data.Button.BackgroundTransparency = 0.9
         pageTitle.Text = "Status And Server"
 
-        -- Thứ tự tab giống Maru: Status, Farm Settings, Main, Multi Farm, Raid, Items, Shop, ESP
+        -- Thứ tự tab: Status, Shop, Config, Skills, Farm, Boss, Gacha
         -- Thứ tự danh mục theo ảnh Banana Cat Hub.
-        for i, nm in ipairs({"Shop", "Status", "ESP", "Config", "Skills", "Farm", "Boss", "Gacha", "Raid"}) do
+        for i, nm in ipairs({"Shop", "Status", "Config", "Skills", "Farm", "Boss", "Gacha"}) do
             if tabs[nm] then tabs[nm].Button.LayoutOrder = i end
         end
 
@@ -16684,12 +14221,11 @@ do
         MH.section(farmPage, "Other Farm", 30)
         MH.section(bossPage, "Boss", -1)
         MH.section(bossPage, "Elite", 4)
-        MH.section(raidPage, "Raid", -1)
         MH.section(gachaPage, "Bones", 0)
         MH.section(gachaPage, "Fruit", 2)
         MH.section(shopPage, "Shop", 0)
         MH.section(settingsPage, "Weapon & Distance", 0)
-        MH.section(settingsPage, "Fast Attack & Bring Mob", 10)
+        MH.section(settingsPage, "Fast Attack", 10)
         MH.section(settingsPage, "Haki & Race", 20)
         MH.section(settingsPage, "Misc", 30)
         MH.section(settingsPage, "Multi Stats", 40)
@@ -16908,7 +14444,6 @@ do
         end
 
         MH.section(settingsPage, "Redeem Code", 50)
-        MH.section(tabs["ESP"] and tabs["ESP"].Page, "ESP", 0)
     end)
     if not okSt then warn("[Status] Lỗi tạo tab Status:", errSt) end
 end
@@ -17031,7 +14566,7 @@ _G.MHSpawn(function()
     local function pauseTravelModes()
         -- Không bắt đầu giữa lúc một hệ thống khác đang ở giữa thao tác di chuyển.
         if _G.FruitPickupBusy or _G.PirateRaidBusy or _G.EliteBusy then
-            return nil, "Fruit collection/Raid/Boss activity is in progress. Wait for it to finish and try again."
+            return nil, "Fruit collection/Boss activity is in progress. Wait for it to finish and try again."
         end
         if Q.DK and Q.DK.on then
             return nil, "Disable Auto Dough King before traveling to purchase a fighting style."
@@ -17040,34 +14575,20 @@ _G.MHSpawn(function()
         local saved = {
             farm = autoFarmEnabled,
             material = autoFarmMaterialEnabled,
-            raid = autoRaidEnabled,
             chest = autoChestEnabled,
-            dungeon = _G.Dungeon,
             pickup = _G.AutoPickupFruit,
             pirateRaid = _G.PirateRaidFarm,
             elite = _G.EliteHunter,
             tyrantFarm = _G.TyrantFarm,
             tyrantSummon = _G.TyrantSummon,
             randomFruit = autoRandomFruitEnabled,
-            startRaid = autoStartRaidEnabled,
-            buyChip = autoBuyChipEnabled,
-            gStartRaid = _G.StartRaid,
-            gBuyChip = _G.AutoBuyChip,
-            law = _G.AutoLawRaid,
             unlockSea = _G.AutoUnlockSea,
         }
 
-        autoStartRaidEnabled = false
-        autoBuyChipEnabled = false
-        _G.StartRaid = false
-        _G.AutoBuyChip = false
-        _G.AutoLawRaid = false
         _G.AutoUnlockSea = false
         autoFarmEnabled = false
         autoFarmMaterialEnabled = false
-        autoRaidEnabled = false
         autoChestEnabled = false
-        _G.Dungeon = false
         _G.AutoPickupFruit = false
         _G.PirateRaidFarm = false
         _G.EliteHunter = false
@@ -17075,7 +14596,7 @@ _G.MHSpawn(function()
         _G.TyrantSummon = false
         autoRandomFruitEnabled = false
 
-        for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoRaidToggle", "AutoFarmChestToggle", "AutoPickupFruitToggle", "AutoRandomFruitToggle", "AutoEliteHunterToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle"}) do
+        for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmChestToggle", "AutoPickupFruitToggle", "AutoRandomFruitToggle", "AutoEliteHunterToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle"}) do
             if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
         end
         stopAllFlying()
@@ -17086,26 +14607,18 @@ _G.MHSpawn(function()
         if not saved then return end
         autoFarmEnabled = saved.farm
         autoFarmMaterialEnabled = saved.material
-        autoRaidEnabled = saved.raid
         autoChestEnabled = saved.chest
-        _G.Dungeon = saved.dungeon
         _G.AutoPickupFruit = saved.pickup
         _G.PirateRaidFarm = saved.pirateRaid
         _G.EliteHunter = saved.elite
         _G.TyrantFarm = saved.tyrantFarm
         _G.TyrantSummon = saved.tyrantSummon
         autoRandomFruitEnabled = saved.randomFruit
-        autoStartRaidEnabled = saved.startRaid
-        autoBuyChipEnabled = saved.buyChip
-        _G.StartRaid = saved.gStartRaid
-        _G.AutoBuyChip = saved.gBuyChip
-        _G.AutoLawRaid = saved.law
         _G.AutoUnlockSea = saved.unlockSea
 
         local toggles = {
             {"AutoFarmTargetToggle", saved.farm},
             {"AutoFarmMaterialToggle", saved.material},
-            {"AutoRaidToggle", saved.raid},
             {"AutoFarmChestToggle", saved.chest},
             {"AutoPickupFruitToggle", saved.pickup},
             {"AutoRandomFruitToggle", saved.randomFruit},
@@ -17295,9 +14808,9 @@ _G.MHSpawn(function()
                             pcall(function() currentFlyTween:Cancel() end)
                             currentFlyTween = nil
                         end
-                        if currentRaidTween then
-                            pcall(function() currentRaidTween:Cancel() end)
-                            currentRaidTween = nil
+                        if currentMoveTween then
+                            pcall(function() currentMoveTween:Cancel() end)
+                            currentMoveTween = nil
                         end
 
                         local duration = math.max(distance / 190, 0.05)
@@ -17313,21 +14826,21 @@ _G.MHSpawn(function()
                             TweenInfo.new(duration, Enum.EasingStyle.Linear),
                             {CFrame = CFrame.new(destination)}
                         )
-                        currentRaidTween = tween
+                        currentMoveTween = tween
                         tween:Play()
                         local deadline = os.clock() + duration + waitExtra
 
                         while tween.PlaybackState == Enum.PlaybackState.Playing and os.clock() < deadline do
                             if not (Q.MeleeShop.running and Q.MeleeShop.token == token and _G.BuyMeleeActive == true) then
                                 pcall(function() tween:Cancel() end)
-                                if currentRaidTween == tween then currentRaidTween = nil end
+                                if currentMoveTween == tween then currentMoveTween = nil end
                                 failureMessage = "Đã hủy thao tác bay tới NPC."
                                 return
                             end
                             task.wait()
                         end
 
-                        if currentRaidTween == tween then currentRaidTween = nil end
+                        if currentMoveTween == tween then currentMoveTween = nil end
                         if tween.PlaybackState == Enum.PlaybackState.Playing then
                             pcall(function() tween:Cancel() end)
                         end
@@ -17499,4 +15012,4732 @@ task.defer(function()
 end)
 
 -- Báo script đã chạy xong
+-- =========================================================
+-- GUN FAST ATTACK v2 (gộp vào file)
+-- Bọc trong hàm riêng để không tăng số local cấp cao nhất của file.
+-- Ghi đè FA.installGunAim / FA.gunM1 / FA.gunClick ở trên.
+-- =========================================================
+;(function()
+    local GUN = FA.Gun or {}
+    FA.Gun = GUN
+    GUN.range       = 170    -- studs: chỉ bắn mục tiêu trong tầm này
+    GUN.interval    = 0.12   -- giây giữa 2 phát (dự phòng)
+    GUN.bulletSpeed = 350    -- studs/giây, dùng để bù chuyển động của quái
+    GUN.lead        = true   -- bắn trước vị trí quái đang chạy
+    GUN.lastShot    = 0
+    GUN.busy        = false
+    GUN.status      = "Chưa bắn"
+    GUN.maxChecks   = 4      -- số mục tiêu tối đa kiểm tra tầm bắn/vật cản mỗi lần (giảm raycast)
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+    -- Hook cũ không còn dùng; giữ hàm để không lỗi nếu nơi khác còn gọi
+    function FA.installGunAim() return false end
+
+    local function aimPoint(mob, root, origin)
+        local head = mob:FindFirstChild("Head")
+        local aim = (head and head:IsA("BasePart") and head.Position) or (root.Position + Vector3.new(0, 1, 0))
+        if GUN.lead then
+            local dist = (aim - origin).Magnitude
+            local vel = root.AssemblyLinearVelocity
+            aim = aim + Vector3.new(vel.X, 0, vel.Z) * math.clamp(dist / GUN.bulletSpeed, 0, 0.5)
+        end
+        return aim
+    end
+
+    local function clearShot(cam, aim, char, mob)
+        local origin = cam.CFrame.Position
+        rayParams.FilterDescendantsInstances = {char}
+        local hit = workspace:Raycast(origin, aim - origin, rayParams)
+        if not hit then return true end
+        if mob and hit.Instance:IsDescendantOf(mob) then return true end
+        local enemies = workspace:FindFirstChild("Enemies")
+        if enemies and hit.Instance:IsDescendantOf(enemies) then return true end
+        return (hit.Position - aim).Magnitude < 5
+    end
+
+    local function pickTarget(cam, origin, char, targets)
+        local cands, seen = {}, {}
+        local function add(model, root)
+            if not (model and root and root.Parent) or seen[model] then return end
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health <= 0 then return end
+            local d = (root.Position - origin).Magnitude
+            if d > GUN.range then return end
+            seen[model] = true
+            local key = d
+            if model == targetEnemy then key = key - 15 end   -- ưu tiên mục tiêu chính
+            cands[#cands + 1] = {model = model, root = root, key = key}
+        end
+        for _, t in ipairs(targets or {}) do add(t.model, t.hrp) end
+        if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then
+            add(targetEnemy, targetEnemy:FindFirstChild("HumanoidRootPart"))
+        end
+        if #cands == 0 then
+            for _, e in ipairs(FA.snapshot()) do add(e.model, e.hrp) end
+        end
+        table.sort(cands, function(a, b) return a.key < b.key end)
+
+        -- Chỉ kiểm tra tối đa GUN.maxChecks mục tiêu gần nhất (mỗi lần kiểm tra có raycast + chiếu màn hình)
+        for i = 1, math.min(#cands, GUN.maxChecks) do
+            local c = cands[i]
+            local aim = aimPoint(c.model, c.root, origin)
+            local v, on = cam:WorldToViewportPoint(aim)
+            if on and v.Z > 0 and clearShot(cam, aim, char, c.model) then
+                return c.model, aim
+            end
+        end
+        return nil
+    end
+
+    -- Di chuột ảo tới đầu quái, click, rồi trả chuột về chỗ cũ (không xoay camera)
+    local function shoot(tool, aim)
+        local cam = workspace.CurrentCamera
+        if not cam then return false end
+
+        if okVIM and VirtualInputManager then
+            local v = cam:WorldToViewportPoint(aim)
+            local inset = 0
+            pcall(function() inset = game:GetService("GuiService"):GetGuiInset().Y end)
+            local x, y = v.X, v.Y + inset
+            local back
+            pcall(function() back = UserInputService:GetMouseLocation() end)
+
+            pcall(function()
+                VirtualInputManager:SendMouseMoveEvent(x, y, game)
+                task.wait(0.03)   -- chờ Mouse.Hit cập nhật theo vị trí mới
+                VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+                task.wait(0.02)
+                VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+                task.wait(0.02)
+                if back then VirtualInputManager:SendMouseMoveEvent(back.X, back.Y, game) end
+            end)
+            return true
+        end
+
+        -- Executor không có VirtualInputManager: chỉ kích hoạt súng
+        return pcall(function() tool:Activate() end)
+    end
+
+    function FA.gunM1(tool, hrp, targets)
+        if not tool or not FA.isGunTool(tool) then return false end
+        if FA.gunClickEnabled == false then return false end
+
+        local char = LocalPlayer.Character
+        local root = hrp or (char and char:FindFirstChild("HumanoidRootPart"))
+        local cam = workspace.CurrentCamera
+        if not root or not cam then return false end
+
+        local now = os.clock()
+        local interval = math.max(0.06, tonumber(FA.gunClickInterval) or GUN.interval)
+        -- Đang trong nhịp chờ: coi như đã bắn để vòng Fast Attack không báo lỗi
+        if GUN.busy or now - GUN.lastShot < interval then return true end
+
+        if FA.userOverHub() then
+            GUN.status = "Chuột đang ở menu - tạm ngừng bắn"
+            FA.gunLast = GUN.status
+            return false
+        end
+
+        local mob, aim = pickTarget(cam, root.Position, char, targets)
+        if not mob then
+            GUN.status = "Không có mục tiêu trong tầm / tầm nhìn"
+            FA.gunLast = GUN.status
+            return false
+        end
+
+        GUN.lastShot = now
+        GUN.busy = true
+        GUN.status = "Bắn " .. mob.Name
+        FA.gunLast = GUN.status
+        task.spawn(function()
+            pcall(shoot, tool, aim)
+            GUN.busy = false
+        end)
+        return true
+    end
+
+    function FA.gunClick(tool, targets)
+        return FA.gunM1(tool, nil, targets)
+    end
+end)()
+
+-- =========================================================
+-- AUTO LEVEL THÔNG MINH v2 (gộp vào file)
+--  * Chấm điểm: gần + máu thấp + đúng quest, giữ mục tiêu hiện tại
+--  * Phát hiện kẹt: đứng sát mà máu không giảm quá lâu -> cấm tạm
+--  * Bỏ qua quái ở xa khu quest (đảo khác)
+-- =========================================================
+Q.LF = Q.LF or {
+    sticky = nil,
+    blacklist = setmetatable({}, {__mode = "k"}),   -- [model] = thời điểm hết cấm
+    hpRec = setmetatable({}, {__mode = "k"}),       -- [model] = {hp, at, nearAt}
+    stuckLimit = 10,      -- giây không mất máu khi đứng sát -> coi là kẹt
+    banSeconds = 25,      -- thời gian cấm mục tiêu kẹt
+    maxQuestDist = 1500,  -- quái cách khu quest xa hơn mức này thì bỏ qua
+    note = "",
+    noteAt = 0,
+}
+
+function Q.pickLevelTarget(playerPos)
+    local LF = Q.LF
+    local now = tick()
+
+    -- Giữ kết quả trong 0.1 giây: vòng farm chạy 20 lần/giây, không cần quét lại toàn bộ quái mỗi lần
+    local s0 = LF.sticky
+    if LF.lastPickAt and now - LF.lastPickAt < 0.1 and s0 and s0.Parent and (LF.blacklist[s0] or 0) <= now then
+        return s0
+    end
+    LF.lastPickAt = now
+
+    local ef = workspace:FindFirstChild("Enemies")
+    if not ef then LF.sticky = nil; return nil end
+    if LF.note ~= "" and now - (LF.noteAt or 0) > 15 then LF.note = "" end
+
+    local _, _, questMob, _, questMobPos = GetQuestData()
+    local current = LF.sticky
+
+    -- Kiểm tra kẹt cho đúng 1 mục tiêu hiện tại (rẻ, không quét cả bãi quái)
+    if current then
+        local chum = current:FindFirstChildOfClass("Humanoid")
+        local croot = current:FindFirstChild("HumanoidRootPart")
+        if chum and croot and chum.Health > 0 then
+            local rec = LF.hpRec[current]
+            if not rec then
+                rec = {hp = chum.Health, at = now}
+                LF.hpRec[current] = rec
+            end
+            if chum.Health < rec.hp then rec.at = now end
+            rec.hp = chum.Health
+            if (croot.Position - playerPos).Magnitude < 80 then
+                rec.nearAt = rec.nearAt or now
+            else
+                rec.nearAt = nil
+            end
+            if rec.nearAt and (now - math.max(rec.at, rec.nearAt)) > LF.stuckLimit then
+                LF.blacklist[current] = now + LF.banSeconds
+                LF.note = ("Kẹt %s -> nghỉ %ds"):format(current.Name, LF.banSeconds)
+                LF.noteAt = now
+                current = nil
+            end
+        else
+            current = nil
+        end
+    end
+
+    local best, bestScore = nil, nil
+    local children = ef:GetChildren()
+    for i = 1, #children do
+        local m = children[i]
+        if m:IsA("Model") and (LF.blacklist[m] or 0) <= now then
+            local root = m:FindFirstChild("HumanoidRootPart")
+            local hum = root and m:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                -- lọc rẻ trước: quái ở xa khu quest bỏ qua, không cần so tên
+                local far = questMobPos and (root.Position - questMobPos).Magnitude > LF.maxQuestDist
+                if not far then
+                    local match = Q.mobMatches(m.Name, questMob)
+                    if match > 0 then
+                        local dist = (root.Position - playerPos).Magnitude
+                        local hpFrac = hum.MaxHealth > 0 and (hum.Health / hum.MaxHealth) or 1
+                        -- điểm thấp = tốt: gần hơn, máu thấp hơn, đúng quest hơn
+                        local score = dist + hpFrac * 30 + (match == 2 and 0 or 400)
+                        if m == current then score = score - 35 end   -- giữ mục tiêu hiện tại
+                        if not bestScore or score < bestScore then
+                            best, bestScore = m, score
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    LF.sticky = best
+    return best
+end
+
+
+;(function()
+-- =========================================================
+-- BF ADD-ON: ESP PLAYER + RAID + BRING MOBS
+-- Tách scope bằng loadstring để không đụng giới hạn local của main.lua.
+-- =========================================================
+local MHBFAddon = nil
+do
+    local source = [===[
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService      = game:GetService("TweenService")
+
+local Q -- bảng dùng chung (portal Sea 3, transit cổng Thuyền Ma, rejoin...)
+-- Khai báo trước: các vòng farm ở trên và UI ở dưới dùng những tên này.
+local RAID_FIXED, raidFarmEnabled, isRaidActive
+local setRaidHold, setRaidNoclip, restoreCharacterCollision, cancelRaidFlight, stopRaidPositionLock
+
+-- =========================================================
+-- BỘ BAY ỔN ĐỊNH (thay Tween CFrame của HumanoidRootPart)
+-- =========================================================
+_G.__FlyN = _G.__FlyN or 0
+local TweenWrap
+do
+    local Real = TweenService
+
+    local function newFlyTween(hrp, info, props)
+        local goalCF = props.CFrame
+        local self = { PlaybackState = Enum.PlaybackState.Begin }
+        local handlers = {}
+        local conn
+        local counted = false
+
+        self.Completed = {
+            Connect = function(_, fn)
+                table.insert(handlers, fn)
+                return { Disconnect = function() end }
+            end,
+        }
+
+        local function finish(state)
+            if conn then conn:Disconnect(); conn = nil end
+            if counted then
+                counted = false
+                _G.__FlyN = math.max(0, (_G.__FlyN or 0) - 1)
+            end
+            self.PlaybackState = state
+            for _, fn in ipairs(handlers) do _G.MHSpawn(fn, state) end
+        end
+
+        function self:Cancel()
+            if self.PlaybackState == Enum.PlaybackState.Playing then
+                finish(Enum.PlaybackState.Cancelled)
+            end
+        end
+        function self:Pause() self:Cancel() end
+        function self:Destroy() self:Cancel() end
+
+        function self:Play()
+            if self.PlaybackState == Enum.PlaybackState.Playing then return end
+            self.PlaybackState = Enum.PlaybackState.Playing
+            _G.__FlyN = (_G.__FlyN or 0) + 1
+            counted = true
+
+            local pos = hrp.Position
+            local dist0 = (goalCF.Position - pos).Magnitude
+            local speed = math.clamp(dist0 / math.max(info.Time, 0.05), 40, 600)
+
+            local portalAPI = Q and Q.ThirdSeaPortals
+            if portalAPI and not _G.__MHThirdSeaPortalBypass then
+                local okPlan, plan = pcall(function()
+                    return portalAPI.makePlan(hrp.Position, goalCF.Position)
+                end)
+                if okPlan and plan then
+                    self.__MHPortalRouted = true
+                    _G.MHSpawn(function()
+                        local okRoute, reached = pcall(function()
+                            return portalAPI.execute(hrp, goalCF, speed, function()
+                                return self.PlaybackState == Enum.PlaybackState.Playing
+                            end, plan)
+                        end)
+                        self.__MHPortalRouted = false
+                        if self.PlaybackState == Enum.PlaybackState.Playing then
+                            finish(okRoute and reached == true and Enum.PlaybackState.Completed or Enum.PlaybackState.Cancelled)
+                        end
+                    end)
+                    return
+                end
+            end
+
+            conn = RunService.Heartbeat:Connect(function(dt)
+                if not hrp.Parent then finish(Enum.PlaybackState.Cancelled) return end
+                dt = math.min(dt, 0.1)
+                local actual = hrp.Position
+                if (actual - pos).Magnitude > 40 then pos = actual end
+                local delta = goalCF.Position - pos
+                local d = delta.Magnitude
+                local step = speed * dt
+                if d <= step then
+                    hrp.CFrame = goalCF
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.AssemblyAngularVelocity = Vector3.zero
+                    finish(Enum.PlaybackState.Completed)
+                    return
+                end
+                pos = pos + delta.Unit * step
+                hrp.CFrame = (goalCF - goalCF.Position) + pos
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                local ch = hrp.Parent
+                if ch then
+                    for _, part in ipairs(ch:GetChildren()) do
+                        if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
+                    end
+                end
+            end)
+        end
+        return self
+    end
+
+    TweenWrap = setmetatable({}, {
+        __index = function(_, k)
+            if k == "Create" then
+                return function(_, inst, info, props)
+                    if typeof(inst) == "Instance" and inst.Name == "HumanoidRootPart" and inst:IsA("BasePart")
+                        and type(props) == "table" and next(props) == "CFrame" and next(props, "CFrame") == nil then
+                        return newFlyTween(inst, info, props)
+                    end
+                    return Real:Create(inst, info, props)
+                end
+            end
+            local v = Real[k]
+            if type(v) == "function" then
+                return function(_, ...) return v(Real, ...) end
+            end
+            return v
+        end,
+    })
+end
+local TweenService_ = TweenWrap
+
+local okVIM, VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end)
+local okVU, VirtualUser          = pcall(function() return game:GetService("VirtualUser") end)
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+local function getCommF()
+    local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+    return remotes and remotes:FindFirstChild("CommF_")
+end
+
+local function getPlayerRoot()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- =========================================================
+-- LƯU CÀI ĐẶT (file MinhHub_Settings.json)
+-- =========================================================
+do
+    local HttpService = game:GetService("HttpService")
+    local SETTINGS_FILE = "MinhHub_Settings.json"
+    local data = {}
+    pcall(function()
+        if type(isfile) == "function" and type(readfile) == "function" and isfile(SETTINGS_FILE) then
+            local decoded = HttpService:JSONDecode(readfile(SETTINGS_FILE))
+            if type(decoded) == "table" then data = decoded end
+        end
+    end)
+    local store = {data = data}
+    function store.save()
+        pcall(function()
+            if type(writefile) == "function" then
+                writefile(SETTINGS_FILE, HttpService:JSONEncode(store.data))
+            end
+        end)
+    end
+    -- Dùng chung cấu hình do code main.lua quản lý; không ghi đè store toàn cục.
+
+    if data.autoTeam ~= nil then _G.MinhHubAutoSelectTeam = (data.autoTeam == true) end
+    if data.team == "Marines" or data.team == "Pirates" then _G.MinhHubSelectedTeam = data.team end
+    if _G.MinhHubAutoSelectTeam == nil then _G.MinhHubAutoSelectTeam = true end
+    if _G.MinhHubSelectedTeam == nil then _G.MinhHubSelectedTeam = "Pirates" end
+end
+
+-- =========================================================
+-- LEVEL & SEA
+-- =========================================================
+local function getLevel()
+    local data = LocalPlayer:FindFirstChild("Data")
+    if data and data:FindFirstChild("Level") then
+        return data.Level.Value
+    end
+    return 1
+end
+
+local placeId = game.PlaceId
+local World1 = (placeId == 2753915549 or placeId == 85211729168715)
+local World2 = (placeId == 4442272183 or placeId == 79091703265657)
+local World3 = (placeId == 7449423635 or placeId == 100117331123089)
+if not (World1 or World2 or World3) then
+    local lvl = getLevel()
+    if lvl < 700 then World1 = true
+    elseif lvl < 1500 then World2 = true
+    else World3 = true end
+end
+
+-- =========================================================
+-- TRẠNG THÁI CHUNG
+-- =========================================================
+local targetEnemy = nil
+local currentFlyTween = nil
+local currentRaidTween = nil
+
+local autoAfkEnabled          = false
+local autoHakiEnabled         = false
+local autoObservationEnabled  = false
+local autoRaceV3Enabled       = false
+local autoRaceV4Enabled       = false
+local autoRaidEnabled         = false
+local autoBuyChipEnabled      = false
+local autoStartRaidEnabled    = false
+local selectedRaidChip        = "Flame"
+local fastAttackEnabled       = false
+local maxAttackTargets        = 2
+local flySpeed                = 190
+local selectedWeapon          = "Melee"
+local weaponTypes             = {"Melee", "Sword", "Blox Fruit", "Gun"}
+
+-- Khai báo trước vì các vòng farm được tạo ở phía trên phần định nghĩa hàm.
+local equipSelectedWeapon
+local flyTo, cancelFarmTween
+
+local FA = {
+    playerEnabled    = false,
+    maxPlayers       = 2,
+    auto             = false,
+    interval         = 0.05,
+    gunClickEnabled  = false,
+    gunClickInterval = 0.07,
+}
+
+_G.SelectChip         = "Flame"
+_G.AutoBuyChip        = false
+_G.StartRaid          = false
+_G.Dungeon            = false
+_G.AutoLawRaid        = false
+_G.RaidKillAura       = true
+_G.RaidKillAuraIsland = 4
+_G.RaidKillAuraReset  = false -- không ép Humanoid.Health = 0 trong vòng gom
+
+local raidChipsList = {
+    "Flame", "Ice", "Quake", "Light", "Dark",
+    "Spider", "Magma", "Buddha", "Sand", "Dough", "Phoenix"
+}
+
+-- =========================================================
+-- FARM MOBS (TAB FARM)
+-- =========================================================
+local autoFarmEnabled   = false
+local farmHeight        = 8
+local farmBringEnabled  = false
+local farmStatus        = "Idle"
+local farmSession       = 0
+local farmLockConn      = nil
+local farmLockMob       = nil
+_G.AutoFarmMobs         = false
+_G.FarmBring            = false
+
+local function getMobHeadPos(mob)
+    if not mob then return nil end
+    local head = mob:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then
+        return head.Position + Vector3.new(0, farmHeight, 0)
+    end
+    local mh = mob:FindFirstChild("HumanoidRootPart")
+    if mh then
+        return mh.Position + Vector3.new(0, 3 + farmHeight, 0)
+    end
+    return nil
+end
+
+local function getNearestMob(maxDist)
+    local hrp = getPlayerRoot()
+    if not hrp then return nil end
+    local folder = workspace:FindFirstChild("Enemies")
+    if not folder then return nil end
+    local best, bestD = nil, maxDist or 2500
+    for _, m in ipairs(folder:GetChildren()) do
+        if m:IsA("Model") then
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            local mh = m:FindFirstChild("HumanoidRootPart")
+            if hum and mh and hum.Health > 0 then
+                local d = (mh.Position - hrp.Position).Magnitude
+                if d < bestD then bestD, best = d, m end
+            end
+        end
+    end
+    return best
+end
+
+-- =========================================================
+-- BỘ GOM QUÁI DÙNG CHUNG: FARM THƯỜNG / BONES / KATAKURI / RAID
+-- Chạy theo nhịp, giới hạn mục tiêu và xếp quái thành vòng để tránh
+-- chồng nhiều Humanoid vào một CFrame gây giật/đứng hình.
+-- =========================================================
+local BRING_SCAN_INTERVAL = 0.28
+local BRING_MAX_TARGETS = 10
+local BRING_RADIUS = 320
+local BRING_MOVE_EPSILON = 4.0
+local bringNextScanAt = 0
+local bringSlots = setmetatable({}, {__mode = "k"})
+local bringNextSlot = 0
+local bringSimulationRadiusNextAt = 0
+
+local function refreshBringSimulationRadius()
+    local now = tick()
+    if now < bringSimulationRadiusNextAt then return end
+    bringSimulationRadiusNextAt = now + 2
+    pcall(function()
+        if type(sethiddenproperty) == "function" then
+            sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+        end
+    end)
+end
+
+local function bringMobsStable(anchorPos, radius, maxTargets, filterFn)
+    if typeof(anchorPos) ~= "Vector3" then return {} end
+
+    local now = tick()
+    if now < bringNextScanAt then return {} end
+    bringNextScanAt = now + BRING_SCAN_INTERVAL
+
+    local folder = workspace:FindFirstChild("Enemies")
+    if not folder then return {} end
+    refreshBringSimulationRadius()
+
+    local scanRadius = math.max(1, tonumber(radius) or 350)
+    local limit = math.clamp(math.floor(tonumber(maxTargets) or BRING_MAX_TARGETS), 1, BRING_MAX_TARGETS)
+    local candidates = {}
+
+    for _, mob in ipairs(folder:GetChildren()) do
+        if mob:IsA("Model") then
+            local hum = mob:FindFirstChildOfClass("Humanoid")
+            local root = mob:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 then
+                local distance = (root.Position - anchorPos).Magnitude
+                if distance <= scanRadius then
+                    local allowed = true
+                    if type(filterFn) == "function" then
+                        local okFilter, result = pcall(filterFn, mob, root, hum)
+                        allowed = okFilter and result == true
+                    end
+                    if allowed then
+                        candidates[#candidates + 1] = {
+                            model = mob,
+                            root = root,
+                            humanoid = hum,
+                            distance = distance,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        return a.distance < b.distance
+    end)
+
+    -- Chỉ tính những quái cần di chuyển vào giới hạn mỗi nhịp.
+    -- Quái đã ở đúng vị trí không chiếm slot xử lý, nên các nhóm phía sau
+    -- vẫn lần lượt được gom thay vì 10 quái đầu luôn chiếm danh sách.
+    local gathered = {}
+    local moved = 0
+    for _, item in ipairs(candidates) do
+        local slot = bringSlots[item.model]
+        if not slot then
+            bringNextSlot = (bringNextSlot % 32) + 1
+            slot = bringNextSlot
+            bringSlots[item.model] = slot
+        end
+
+        local ring = math.floor((slot - 1) / 8)
+        local positionInRing = (slot - 1) % 8
+        local angle = (positionInRing / 8) * math.pi * 2
+        local spread = 5 + ring * 3
+        local destination = anchorPos + Vector3.new(math.cos(angle) * spread, 0, math.sin(angle) * spread)
+        local offset = (item.root.Position - destination).Magnitude
+
+        if offset > BRING_MOVE_EPSILON and moved < limit then
+            local okMove = pcall(function()
+                item.root.CFrame = CFrame.new(destination)
+                item.root.AssemblyLinearVelocity = Vector3.zero
+                item.root.AssemblyAngularVelocity = Vector3.zero
+            end)
+            if okMove then
+                moved += 1
+                gathered[#gathered + 1] = item
+            end
+        end
+        if moved >= limit then break end
+    end
+
+    return gathered
+end
+
+local function farmBringMobs(anchorPos, radius, filterFn, maxTargets)
+    return bringMobsStable(anchorPos, radius or 350, maxTargets or BRING_MAX_TARGETS, filterFn)
+end
+
+local function stopFarmHeadLock()
+    farmLockMob = nil
+    if farmLockConn then
+        pcall(function() farmLockConn:Disconnect() end)
+        farmLockConn = nil
+    end
+end
+
+local function startFarmHeadLock(mob)
+    farmLockMob = mob
+    if farmLockConn then return end
+    farmLockConn = RunService.Heartbeat:Connect(function()
+        -- Head-lock phải chạy cho cả Auto Farm Mobs, Bones và Katakuri/Cake.
+        -- Trước đây chỉ kiểm tra autoFarmEnabled nên hai chế độ đặc biệt không được giữ vị trí.
+        local farmLockEnabled = autoFarmEnabled
+            or _G.AutoFarmMobs
+            or _G.AutoFarmBones
+            or _G.AutoFarmKuri
+            or _G.AutoFarmKatakuri
+        if not farmLockEnabled then
+            stopFarmHeadLock()
+            return
+        end
+        if not farmLockMob or not farmLockMob.Parent then return end
+        local root = getPlayerRoot()
+        local pos = getMobHeadPos(farmLockMob)
+        if not root or not pos then return end
+        local mHum = farmLockMob:FindFirstChildOfClass("Humanoid")
+        if not mHum or mHum.Health <= 0 then return end
+        root.CFrame = CFrame.new(pos)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+_G.MHSpawn(function()
+    while task.wait(0.1) do
+        pcall(function()
+            if not autoFarmEnabled and not _G.AutoFarmMobs then
+                if farmStatus ~= "Idle" then farmStatus = "Idle" end
+                stopFarmHeadLock()
+                return
+            end
+            if (RAID_FIXED and RAID_FIXED.running)
+                or (type(raidFarmEnabled) == "function" and type(isRaidActive) == "function"
+                    and raidFarmEnabled() and isRaidActive()) then
+                farmStatus = "Tạm dừng (đang Raid)"
+                stopFarmHeadLock()
+                return
+            end
+            if _G.AutoLawRaid then
+                farmStatus = "Tạm dừng (Law Raid)"
+                stopFarmHeadLock()
+                return
+            end
+
+            local mySession = farmSession
+            local hrp = getPlayerRoot()
+            local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if not hrp or not hum or hum.Health <= 0 then
+                farmStatus = "Chờ nhân vật..."
+                stopFarmHeadLock()
+                return
+            end
+
+            pcall(function()
+                if type(equipSelectedWeapon) == "function" then equipSelectedWeapon() end
+            end)
+            local mob = getNearestMob(3000)
+            if not mob or not mob.Parent then
+                targetEnemy = nil
+                stopFarmHeadLock()
+                farmStatus = "Không thấy quái gần..."
+                return
+            end
+
+            local mh = mob:FindFirstChild("HumanoidRootPart")
+            local mHum = mob:FindFirstChildOfClass("Humanoid")
+            if not mh or not mHum or mHum.Health <= 0 then
+                targetEnemy = nil
+                stopFarmHeadLock()
+                return
+            end
+
+            targetEnemy = mob
+            local dest = getMobHeadPos(mob)
+            if not dest then return end
+            local dist = (hrp.Position - dest).Magnitude
+
+            if farmBringEnabled or _G.FarmBring then
+                farmBringMobs(mh.Position, BRING_RADIUS, function(otherMob)
+                    return otherMob ~= mob
+                end)
+            end
+
+            if dist > 10 then
+                stopFarmHeadLock()
+                farmStatus = "Bay lên đầu: " .. tostring(mob.Name)
+                if type(cancelFarmTween) == "function" then cancelFarmTween() end
+                local spd = math.clamp(flySpeed or 190, 60, 350)
+                local duration = math.max(0.08, dist / spd)
+                local tw = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+                    CFrame = CFrame.new(dest)
+                })
+                currentFlyTween = tw
+                tw:Play()
+                local t0 = tick()
+                while tw.PlaybackState == Enum.PlaybackState.Playing
+                    and tick() - t0 < duration + 1.2
+                    and autoFarmEnabled
+                    and mySession == farmSession do
+                    if not mob.Parent or not mHum or mHum.Health <= 0 then break end
+                    local live = getMobHeadPos(mob)
+                    if live and (live - dest).Magnitude > 4 then
+                        dest = live
+                        pcall(function() tw:Cancel() end)
+                        break
+                    end
+                    task.wait()
+                end
+                if currentFlyTween == tw then currentFlyTween = nil end
+                if tw.PlaybackState == Enum.PlaybackState.Playing then pcall(function() tw:Cancel() end) end
+            else
+                farmStatus = "Farm đầu: " .. tostring(mob.Name) .. " (" .. math.floor(mHum.Health) .. " HP)"
+                startFarmHeadLock(mob)
+            end
+        end)
+    end
+end)
+
+-- =========================================================
+-- FARM BONES + FARM KATAKURI (CAKE)
+-- =========================================================
+local autoBonesEnabled = false
+local autoKuriEnabled  = false  -- Farm Katakuri / Cake Land
+local bonesStatus = "Idle"
+local kuriStatus  = "Idle"
+_G.AutoFarmBones = false
+_G.AutoFarmKuri  = false
+_G.AutoFarmKatakuri = false
+
+-- Quái drop Bones (Haunted Castle - Sea 3)
+local BONE_MOBS = {
+    ["Reborn Skeleton"] = true,
+    ["Living Zombie"] = true,
+    ["Posessed Mummy"] = true,
+    ["Possessed Mummy"] = true,
+    ["Demonic Soul"] = true,
+    ["Skeleton"] = true,
+    ["Zombie"] = true,
+}
+-- Vùng Haunted Castle (Sea 3)
+local BONE_AREA = CFrame.new(-9517.0, 172.0, 6079.0)
+local BONE_RADIUS = 450
+
+-- Quái Cake / Katakuri island (Sea 3)
+local KURI_MOBS = {
+    ["Cookie Crafter"] = true,
+    ["Cake Guard"] = true,
+    ["Baking Staff"] = true,
+    ["Head Baker"] = true,
+    ["Cake Prince"] = true,
+    ["Dough King"] = true,
+    ["Cookie"] = true,
+    ["Baker"] = true,
+}
+local KURI_AREA = CFrame.new(-2092.0, 70.0, -12161.0)
+local KURI_RADIUS = 550
+
+local function isBoneMob(name)
+    if not name then return false end
+    if BONE_MOBS[name] then return true end
+    local lower = string.lower(name)
+    if string.find(lower, "skeleton", 1, true) then return true end
+    if string.find(lower, "zombie", 1, true) then return true end
+    if string.find(lower, "mummy", 1, true) then return true end
+    if string.find(lower, "demonic soul", 1, true) then return true end
+    return false
+end
+
+local function isKuriMob(name)
+    if not name then return false end
+    if KURI_MOBS[name] then return true end
+    local lower = string.lower(name)
+    if string.find(lower, "cookie", 1, true) then return true end
+    if string.find(lower, "cake", 1, true) then return true end
+    if string.find(lower, "baker", 1, true) then return true end
+    if string.find(lower, "baking", 1, true) then return true end
+    return false
+end
+
+local function getNamedMobNear(filterFn, areaCF, radius, maxDist)
+    local hrp = getPlayerRoot()
+    if not hrp then return nil end
+    local folder = workspace:FindFirstChild("Enemies")
+    if not folder then return nil end
+    local best, bestD = nil, maxDist or 3500
+    local areaPos = areaCF and areaCF.Position
+    for _, m in ipairs(folder:GetChildren()) do
+        if m:IsA("Model") and filterFn(m.Name) then
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            local mh = m:FindFirstChild("HumanoidRootPart")
+            if hum and mh and hum.Health > 0 then
+                local okArea = true
+                if areaPos and radius then
+                    okArea = (mh.Position - areaPos).Magnitude <= radius
+                end
+                if okArea then
+                    local d = (mh.Position - hrp.Position).Magnitude
+                    if d < bestD then bestD, best = d, m end
+                end
+            end
+        end
+    end
+    -- Chỉ chọn mob thuộc đúng khu farm, không lấy mob ở đảo khác.
+    return best
+end
+
+local function goToFarmArea(areaCF, statusRef, enabledFn)
+    local hrp = getPlayerRoot()
+    if not hrp or not areaCF then
+        statusRef.value = "Không tìm thấy nhân vật / khu farm"
+        return false
+    end
+
+    local dist = (hrp.Position - areaCF.Position).Magnitude
+    if dist <= 80 then
+        statusRef.value = "Đã đến khu farm"
+        return true
+    end
+
+    statusRef.value = "Đang bay đến đảo farm..."
+    pcall(function()
+        LocalPlayer:RequestStreamAroundAsync(areaCF.Position)
+    end)
+
+    -- Thử cổng Sea 3 trước nếu khoảng cách rất xa, sau đó vẫn bay nốt tới đảo.
+    if World3 and dist > 3000 then
+        local commF = getCommF()
+        if commF then
+            pcall(function()
+                commF:InvokeServer("requestEntrance", areaCF.Position)
+            end)
+            task.wait(0.8)
+            hrp = getPlayerRoot()
+            if not hrp then
+                statusRef.value = "Đang chờ nhân vật sau khi qua cổng..."
+                return false
+            end
+        end
+    end
+
+    -- Không dịch chuyển CFrame tức thời: luôn dùng luồng bay chung.
+    if type(flyTo) ~= "function" then
+        statusRef.value = "Hàm bay chưa sẵn sàng"
+        return false
+    end
+
+    flyTo(areaCF * CFrame.new(0, 20, 0), math.clamp(flySpeed or 190, 60, 350), function()
+        return enabledFn() and getPlayerRoot() ~= nil
+    end)
+
+    hrp = getPlayerRoot()
+    local arrived = hrp ~= nil and (hrp.Position - areaCF.Position).Magnitude <= 120
+    statusRef.value = arrived and "Đã đến đảo farm" or "Chưa đến được đảo - đang thử lại"
+    return arrived
+end
+
+local function farmSpecialLoop(opts)
+    -- opts: enabledFn, setStatus, areaCF, filterFn, label, radius
+    local session = 0
+    _G.MHSpawn(function()
+        while task.wait(0.12) do
+            local ok, err = pcall(function()
+                if not opts.enabledFn() then
+                    opts.setStatus("Idle")
+                    return
+                end
+                -- Tạm dừng khi Raid / Law / farm mobs thường (ưu tiên)
+                if RAID_FIXED and RAID_FIXED.running then
+                    opts.setStatus("Tạm dừng (Raid)")
+                    return
+                end
+                if type(raidFarmEnabled) == "function" and type(isRaidActive) == "function"
+                    and raidFarmEnabled() and isRaidActive() then
+                    opts.setStatus("Tạm dừng (Raid)")
+                    return
+                end
+                if _G.AutoLawRaid then
+                    opts.setStatus("Tạm dừng (Law)")
+                    return
+                end
+                if autoFarmEnabled or _G.AutoFarmMobs then
+                    opts.setStatus("Tạm dừng (Farm Mobs)")
+                    return
+                end
+
+                if not (World2 or World3) then
+                    opts.setStatus("Chỉ Sea 2/3")
+                    return
+                end
+                -- Bones / Kuri chủ yếu Sea 3
+                if not World3 then
+                    opts.setStatus("Cần Sea 3")
+                    return
+                end
+
+                local hrp = getPlayerRoot()
+                local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                if not hrp or not hum or hum.Health <= 0 then
+                    opts.setStatus("Chờ nhân vật...")
+                    return
+                end
+
+                pcall(function()
+                    if type(equipSelectedWeapon) == "function" then equipSelectedWeapon() end
+                end)
+
+                -- Tới khu nếu chưa gần
+                local areaPos = opts.areaCF.Position
+                if (hrp.Position - areaPos).Magnitude > (opts.radius or 450) then
+                    local statusBox = { value = opts.label .. ": đang bay đến đảo..." }
+                    opts.setStatus(statusBox.value)
+                    goToFarmArea(opts.areaCF, statusBox, opts.enabledFn)
+                    opts.setStatus(opts.label .. ": " .. statusBox.value)
+                    return
+                end
+
+                local mob = getNamedMobNear(opts.filterFn, opts.areaCF, opts.radius, 4000)
+                if not mob then
+                    -- đứng giữa khu chờ spawn
+                    targetEnemy = nil
+                    if type(stopFarmHeadLock) == "function" then stopFarmHeadLock() end
+                    opts.setStatus(opts.label .. ": chờ quái spawn...")
+                    local dest = opts.areaCF * CFrame.new(0, 25, 0)
+                    if (hrp.Position - dest.Position).Magnitude > 40 then
+                        if type(flyTo) == "function" then
+                            flyTo(dest, math.clamp(flySpeed or 190, 60, 350), opts.enabledFn)
+                        end
+                    end
+                    return
+                end
+
+                local mh = mob:FindFirstChild("HumanoidRootPart")
+                local mHum = mob:FindFirstChildOfClass("Humanoid")
+                if not mh or not mHum or mHum.Health <= 0 then
+                    targetEnemy = nil
+                    return
+                end
+
+                targetEnemy = mob
+                local dest = getMobHeadPos and getMobHeadPos(mob) or (mh.Position + Vector3.new(0, farmHeight or 8, 0))
+                local dist = (hrp.Position - dest).Magnitude
+
+                if farmBringEnabled or _G.FarmBring then
+                    if type(farmBringMobs) == "function" then
+                        farmBringMobs(mh.Position, BRING_RADIUS, function(otherMob)
+                            return otherMob ~= mob and opts.filterFn(otherMob.Name)
+                        end, BRING_MAX_TARGETS)
+                    end
+                end
+
+                if dist > 12 then
+                    if type(stopFarmHeadLock) == "function" then stopFarmHeadLock() end
+                    opts.setStatus(opts.label .. ": bay lên đầu " .. tostring(mob.Name))
+                    if type(cancelFarmTween) == "function" then cancelFarmTween() end
+                    local spd = math.clamp(flySpeed or 190, 60, 350)
+                    local duration = math.max(0.08, dist / spd)
+                    local tw = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+                        CFrame = CFrame.new(dest)
+                    })
+                    currentFlyTween = tw
+                    tw:Play()
+                    local t0 = tick()
+                    while tw.PlaybackState == Enum.PlaybackState.Playing
+                        and tick() - t0 < duration + 1.2
+                        and opts.enabledFn() do
+                        if not mob.Parent or not mHum or mHum.Health <= 0 then break end
+                        task.wait()
+                    end
+                    if currentFlyTween == tw then currentFlyTween = nil end
+                    if tw.PlaybackState == Enum.PlaybackState.Playing then pcall(function() tw:Cancel() end) end
+                else
+                    opts.setStatus(opts.label .. ": " .. tostring(mob.Name) .. " (" .. math.floor(mHum.Health) .. " HP)")
+                    if type(startFarmHeadLock) == "function" then
+                        startFarmHeadLock(mob)
+                    else
+                        hrp.CFrame = CFrame.new(dest)
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                    end
+                end
+            end)
+            if not ok then
+                opts.setStatus("Lỗi: " .. tostring(err))
+            end
+        end
+    end)
+end
+
+-- Bones loop
+farmSpecialLoop({
+    label = "Bones",
+    areaCF = BONE_AREA,
+    radius = BONE_RADIUS,
+    filterFn = isBoneMob,
+    enabledFn = function()
+        return autoBonesEnabled or _G.AutoFarmBones
+    end,
+    setStatus = function(s)
+        bonesStatus = s
+        if autoBonesEnabled or _G.AutoFarmBones then
+            farmStatus = s
+        end
+    end,
+})
+
+-- Katakuri / Cake loop
+farmSpecialLoop({
+    label = "Kuri/Cake",
+    areaCF = KURI_AREA,
+    radius = KURI_RADIUS,
+    filterFn = isKuriMob,
+    enabledFn = function()
+        return autoKuriEnabled or _G.AutoFarmKuri or _G.AutoFarmKatakuri
+    end,
+    setStatus = function(s)
+        kuriStatus = s
+        if autoKuriEnabled or _G.AutoFarmKuri or _G.AutoFarmKatakuri then
+            farmStatus = s
+        end
+    end,
+})
+
+-- =========================================================
+-- ESP PLAYER (tracer + khung trắng/đen)
+-- ScreenGui + Highlight (ổn định trên mọi executor Blox Fruits)
+-- Drawing API dùng thêm nếu có
+-- =========================================================
+local ESP = {
+    enabled      = false,
+    tracers      = true,
+    boxes        = true,
+    names        = true,
+    maxDistance  = 4000,
+    objects      = {},
+}
+_G.MHEsp = ESP
+
+local hasDrawing = false
+pcall(function()
+    if typeof(Drawing) == "table" and type(Drawing.new) == "function" then
+        local t = Drawing.new("Line")
+        if t then
+            hasDrawing = true
+            pcall(function() t:Remove() end)
+        end
+    end
+end)
+
+local espGuiParent
+pcall(function()
+    if gethui then espGuiParent = gethui() end
+end)
+if not espGuiParent then
+    pcall(function() espGuiParent = game:GetService("CoreGui") end)
+end
+if not espGuiParent then
+    espGuiParent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local espScreen = Instance.new("ScreenGui")
+espScreen.Name = "MinhHubESP"
+espScreen.ResetOnSpawn = false
+espScreen.IgnoreGuiInset = true
+espScreen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+espScreen.DisplayOrder = 1000
+espScreen.Enabled = true
+pcall(function()
+    if syn and syn.protect_gui then syn.protect_gui(espScreen) end
+end)
+pcall(function()
+    if protect_gui then protect_gui(espScreen) end
+end)
+espScreen.Parent = espGuiParent
+
+local function espDestroyObj(obj)
+    if not obj then return end
+    pcall(function()
+        if typeof(obj) == "Instance" then
+            obj:Destroy()
+        elseif type(obj) == "table" or type(obj) == "userdata" then
+            if obj.Remove then obj:Remove()
+            elseif obj.Destroy then obj:Destroy() end
+        end
+    end)
+end
+
+local function espClearPlayer(plr)
+    local pack = ESP.objects[plr]
+    if not pack then return end
+    for _, obj in pairs(pack) do
+        espDestroyObj(obj)
+    end
+    ESP.objects[plr] = nil
+end
+
+local function espClearAll()
+    for plr in pairs(ESP.objects) do
+        espClearPlayer(plr)
+    end
+    ESP.objects = {}
+end
+_G.MHEspClear = espClearAll
+
+local function espWorldToScreen(pos)
+    local cam = workspace.CurrentCamera
+    if not cam then return Vector2.zero, false end
+    local v, onScreen = cam:WorldToViewportPoint(pos)
+    return Vector2.new(v.X, v.Y), (onScreen and v.Z > 0)
+end
+
+local function makeDraw(kind, props)
+    if not hasDrawing then return nil end
+    local ok, d = pcall(function() return Drawing.new(kind) end)
+    if not ok or not d then return nil end
+    for k, v in pairs(props or {}) do
+        pcall(function() d[k] = v end)
+    end
+    return d
+end
+
+local function espEnsure(plr)
+    if ESP.objects[plr] then return ESP.objects[plr] end
+    local pack = {}
+
+    -- === ScreenGui box (đen ngoài + trắng trong) ===
+    local box = Instance.new("Frame")
+    box.Name = "Box_" .. plr.Name
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.Visible = false
+    box.ZIndex = 10
+    box.Parent = espScreen
+    local stBlack = Instance.new("UIStroke")
+    stBlack.Thickness = 3
+    stBlack.Color = Color3.new(0, 0, 0)
+    stBlack.LineJoinMode = Enum.LineJoinMode.Miter
+    stBlack.Parent = box
+    local stWhite = Instance.new("UIStroke")
+    stWhite.Thickness = 1.5
+    stWhite.Color = Color3.new(1, 1, 1)
+    stWhite.LineJoinMode = Enum.LineJoinMode.Miter
+    stWhite.Parent = box
+    pack.guiBox = box
+
+    -- === Tracer line ===
+    local line = Instance.new("Frame")
+    line.Name = "Tracer_" .. plr.Name
+    line.AnchorPoint = Vector2.new(0.5, 0.5)
+    line.BackgroundColor3 = Color3.new(1, 1, 1)
+    line.BorderSizePixel = 0
+    line.Visible = false
+    line.ZIndex = 9
+    line.Parent = espScreen
+    local lineStroke = Instance.new("UIStroke")
+    lineStroke.Thickness = 2
+    lineStroke.Color = Color3.new(0, 0, 0)
+    lineStroke.Parent = line
+    pack.guiTracer = line
+
+    -- === Name label ===
+    local lbl = Instance.new("TextLabel")
+    lbl.Name = "Name_" .. plr.Name
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 14
+    lbl.TextColor3 = Color3.new(1, 1, 1)
+    lbl.TextStrokeTransparency = 0
+    lbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    lbl.TextXAlignment = Enum.TextXAlignment.Center
+    lbl.Visible = false
+    lbl.ZIndex = 11
+    lbl.Parent = espScreen
+    pack.guiName = lbl
+
+    -- === Highlight 3D outline ===
+    local hl = Instance.new("Highlight")
+    hl.Name = "HL_" .. plr.Name
+    hl.FillColor = Color3.new(1, 1, 1)
+    hl.FillTransparency = 0.85
+    hl.OutlineColor = Color3.new(1, 1, 1)
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Enabled = false
+    hl.Parent = espScreen
+    pack.highlight = hl
+
+    -- === Drawing extras (nếu executor hỗ trợ) ===
+    if hasDrawing then
+        pack.dBoxO = makeDraw("Square", {Thickness=3, Filled=false, Color=Color3.new(0,0,0), Transparency=0, Visible=false})
+        pack.dBoxI = makeDraw("Square", {Thickness=1, Filled=false, Color=Color3.new(1,1,1), Transparency=0, Visible=false})
+        pack.dLineO = makeDraw("Line", {Thickness=3, Color=Color3.new(0,0,0), Transparency=0, Visible=false})
+        pack.dLineI = makeDraw("Line", {Thickness=1, Color=Color3.new(1,1,1), Transparency=0, Visible=false})
+        pack.dName = makeDraw("Text", {
+            Size=16, Center=true, Outline=true,
+            OutlineColor=Color3.new(0,0,0), Color=Color3.new(1,1,1),
+            Font=2, Transparency=0, Visible=false,
+        })
+    end
+
+    ESP.objects[plr] = pack
+    return pack
+end
+
+local function espUpdate()
+    if not ESP.enabled then
+        if next(ESP.objects) ~= nil then
+            espClearAll()
+        end
+        return
+    end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local myRoot = getPlayerRoot()
+    local vp = cam.ViewportSize
+    local screenTop = Vector2.new(vp.X * 0.5, 2)
+    local seen = {}
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                local root = char:FindFirstChild("HumanoidRootPart")
+                local head = char:FindFirstChild("Head")
+                if hum and root and hum.Health > 0 then
+                    local dist = 0
+                    if myRoot then
+                        dist = (root.Position - myRoot.Position).Magnitude
+                    end
+                    if dist <= ESP.maxDistance then
+                        seen[plr] = true
+                        local pack = espEnsure(plr)
+
+                        local topWorld = head and (head.Position + Vector3.new(0, 0.8, 0)) or (root.Position + Vector3.new(0, 2.2, 0))
+                        local botWorld = root.Position - Vector3.new(0, 3.0, 0)
+                        local midWorld = root.Position
+
+                        local top2d, onT = espWorldToScreen(topWorld)
+                        local bot2d, onB = espWorldToScreen(botWorld)
+                        local mid2d, onM = espWorldToScreen(midWorld)
+                        local onScreen = onT or onB or onM
+
+                        -- BOX 2D
+                        if ESP.boxes and onScreen and onT and onB then
+                            local h = math.abs(top2d.Y - bot2d.Y)
+                            local w = math.max(h * 0.55, 16)
+                            local y = math.min(top2d.Y, bot2d.Y)
+                            local x = mid2d.X - w * 0.5
+                            pack.guiBox.Size = UDim2.fromOffset(w, math.max(h, 22))
+                            pack.guiBox.Position = UDim2.fromOffset(x, y)
+                            pack.guiBox.Visible = true
+                            if pack.dBoxO and pack.dBoxI then
+                                local size = Vector2.new(w, math.max(h, 22))
+                                local pos = Vector2.new(x, y)
+                                pcall(function()
+                                    pack.dBoxO.Size = size; pack.dBoxO.Position = pos; pack.dBoxO.Visible = true
+                                    pack.dBoxI.Size = size; pack.dBoxI.Position = pos; pack.dBoxI.Visible = true
+                                end)
+                            end
+                        else
+                            pack.guiBox.Visible = false
+                            if pack.dBoxO then pcall(function() pack.dBoxO.Visible = false end) end
+                            if pack.dBoxI then pcall(function() pack.dBoxI.Visible = false end) end
+                        end
+
+                        -- TRACER
+                        if ESP.tracers and onScreen and onM then
+                            local delta = mid2d - screenTop
+                            local length = delta.Magnitude
+                            local mid = (screenTop + mid2d) * 0.5
+                            local angle = math.deg(math.atan2(delta.Y, delta.X))
+                            pack.guiTracer.Size = UDim2.fromOffset(math.max(length, 1), 2)
+                            pack.guiTracer.Position = UDim2.fromOffset(mid.X, mid.Y)
+                            pack.guiTracer.Rotation = angle
+                            pack.guiTracer.Visible = true
+                            if pack.dLineO and pack.dLineI then
+                                pcall(function()
+                                    pack.dLineO.From = screenTop; pack.dLineO.To = mid2d; pack.dLineO.Visible = true
+                                    pack.dLineI.From = screenTop; pack.dLineI.To = mid2d; pack.dLineI.Visible = true
+                                end)
+                            end
+                        else
+                            pack.guiTracer.Visible = false
+                            if pack.dLineO then pcall(function() pack.dLineO.Visible = false end) end
+                            if pack.dLineI then pcall(function() pack.dLineI.Visible = false end) end
+                        end
+
+                        -- NAME
+                        if ESP.names and onScreen and onT then
+                            pack.guiName.Text = string.format("%s [%.0fm]", plr.Name, dist)
+                            pack.guiName.Size = UDim2.fromOffset(220, 18)
+                            pack.guiName.Position = UDim2.fromOffset(mid2d.X - 110, math.min(top2d.Y, bot2d.Y) - 20)
+                            pack.guiName.Visible = true
+                            if pack.dName then
+                                pcall(function()
+                                    pack.dName.Text = pack.guiName.Text
+                                    pack.dName.Position = Vector2.new(mid2d.X, math.min(top2d.Y, bot2d.Y) - 18)
+                                    pack.dName.Visible = true
+                                end)
+                            end
+                        else
+                            pack.guiName.Visible = false
+                            if pack.dName then pcall(function() pack.dName.Visible = false end) end
+                        end
+
+                        -- HIGHLIGHT 3D
+                        if ESP.boxes then
+                            pack.highlight.Adornee = char
+                            pack.highlight.Enabled = true
+                            pack.highlight.OutlineColor = Color3.new(1, 1, 1)
+                        else
+                            pack.highlight.Enabled = false
+                            pack.highlight.Adornee = nil
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for plr, pack in pairs(ESP.objects) do
+        if not seen[plr] then
+            if pack.guiBox then pack.guiBox.Visible = false end
+            if pack.guiTracer then pack.guiTracer.Visible = false end
+            if pack.guiName then pack.guiName.Visible = false end
+            if pack.highlight then
+                pack.highlight.Enabled = false
+                pack.highlight.Adornee = nil
+            end
+            if pack.dBoxO then pcall(function() pack.dBoxO.Visible = false end) end
+            if pack.dBoxI then pcall(function() pack.dBoxI.Visible = false end) end
+            if pack.dLineO then pcall(function() pack.dLineO.Visible = false end) end
+            if pack.dLineI then pcall(function() pack.dLineI.Visible = false end) end
+            if pack.dName then pcall(function() pack.dName.Visible = false end) end
+            if not plr.Parent then
+                espClearPlayer(plr)
+            end
+        end
+    end
+end
+
+RunService.RenderStepped:Connect(function()
+    pcall(espUpdate)
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    espClearPlayer(plr)
+end)
+
+_G.MHEspDebug = function()
+    local n = 0
+    for _ in pairs(ESP.objects) do n = n + 1 end
+    return {
+        enabled = ESP.enabled,
+        hasDrawing = hasDrawing,
+        tracked = n,
+        players = #Players:GetPlayers() - 1,
+        guiParent = espScreen.Parent and espScreen.Parent:GetFullName() or "nil",
+        guiEnabled = espScreen.Enabled,
+    }
+end
+
+-- =========================================================
+-- HÀM BAY CHUNG
+-- =========================================================
+cancelFarmTween = function()
+    if currentFlyTween then pcall(function() currentFlyTween:Cancel() end); currentFlyTween = nil end
+end
+
+local function stopAllFlying()
+    cancelFarmTween()
+    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+    pcall(function()
+        local hrp = getPlayerRoot()
+        if hrp then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end
+    end)
+end
+
+flyTo = function(targetCFrame, speed, keepGoing)
+    local character = LocalPlayer.Character
+    if not character or not character:FindFirstChild("HumanoidRootPart") then return end
+    local hrp = character.HumanoidRootPart
+    local spd = speed or flySpeed or 190
+    local distance = (hrp.Position - targetCFrame.Position).Magnitude
+
+    cancelFarmTween()
+    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+
+    if distance > 10 then
+        local duration = distance / spd
+        local tw = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = targetCFrame})
+        currentRaidTween = tw
+        tw:Play()
+        local t0 = tick()
+        local waitAllowance = tw.__MHPortalRouted and 30 or 1.5
+        while tw.PlaybackState == Enum.PlaybackState.Playing and tick() - t0 < duration + waitAllowance do
+            if keepGoing and not keepGoing() then break end
+            task.wait()
+        end
+        if currentRaidTween == tw then currentRaidTween = nil end
+        if tw.PlaybackState == Enum.PlaybackState.Playing then tw:Cancel() end
+    else
+        hrp.CFrame = targetCFrame
+    end
+end
+
+-- ANTI-AFK
+LocalPlayer.Idled:Connect(function()
+    if autoAfkEnabled and okVU and VirtualUser then
+        VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+        task.wait(1)
+        VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+    end
+end)
+
+-- =========================================================
+-- ĐIỀU PHỐI CỔNG (Sea 2 Thuyền Ma) - dùng chung cho Raid
+-- =========================================================
+Q = { QUEST_DEBUG = false }
+
+function Q.qlog(...)
+    if Q.QUEST_DEBUG then print("[Q]", ...) end
+end
+
+Q.CURSED_SHIP_CONFIRM_SECONDS = 0.55
+Q.CursedShipTargetSideStates = Q.CursedShipTargetSideStates or {}
+
+function Q.isCursedShipPosition(pos)
+    return pos ~= nil
+        and pos.X >= 500 and pos.X <= 1700
+        and pos.Z >= 32200 and pos.Z <= 34100
+end
+
+function Q.getStableCursedShipTargetSide(pos, sourceKey, forceInside)
+    local rawInside = forceInside == true or Q.isCursedShipPosition(pos)
+    local key = tostring(sourceKey or "default")
+    local now = tick()
+    local states = Q.CursedShipTargetSideStates
+    local state = states[key]
+    if not state then
+        state = {stable = nil, candidate = rawInside, candidateSince = now}
+        states[key] = state
+        return rawInside, true
+    end
+    if state.stable == nil then
+        if rawInside ~= state.candidate then
+            state.candidate = rawInside
+            state.candidateSince = now
+        end
+        if now - (state.candidateSince or now) >= Q.CURSED_SHIP_CONFIRM_SECONDS then
+            state.stable = rawInside
+            return state.stable, false
+        end
+        return rawInside, true
+    end
+    if rawInside == state.stable then
+        state.candidate = rawInside
+        state.candidateSince = now
+        return state.stable, false
+    end
+    if state.candidate ~= rawInside then
+        state.candidate = rawInside
+        state.candidateSince = now
+    end
+    if now - (state.candidateSince or now) >= Q.CURSED_SHIP_CONFIRM_SECONDS then
+        state.stable = rawInside
+        return state.stable, false
+    end
+    return state.stable, true
+end
+
+-- =========================================================
+-- SEA 3 PORTAL ROUTER (Castle on the Sea / Floating Turtle / Hydra Island)
+-- =========================================================
+Q.ThirdSeaPortals = Q.ThirdSeaPortals or {}
+local TP3 = Q.ThirdSeaPortals
+TP3.cache = {}
+TP3.deniedUntil = {}
+TP3.status = "Idle"
+TP3.lastDenialScan = 0
+TP3.denialSeenUntil = 0
+
+TP3.hubs = {
+    ["Castle on the Sea"] = {
+        center = Vector3.new(-5017.4, 314.8, -2823.0),
+        portal = Vector3.new(-5092.0, 315.0, -3130.0),
+        radius = 1450,
+    },
+    ["Floating Turtle"] = {
+        center = Vector3.new(-13274.5, 531.8, -7579.2),
+        portal = Vector3.new(-12471.2, 374.9, -7551.7),
+        radius = 1,
+    },
+    ["Hydra Island"] = {
+        center = Vector3.new(5228.9, 603.9, 345.0),
+        portal = Vector3.new(5756.0, 610.0, -282.0),
+        radius = 1,
+    },
+}
+
+function TP3.lower(v) return string.lower(tostring(v or "")) end
+
+function TP3.distXZ(a, b)
+    local dx, dz = a.X - b.X, a.Z - b.Z
+    return math.sqrt(dx * dx + dz * dz)
+end
+
+function TP3.classify(pos)
+    if not World3 or not pos then return nil end
+    if pos.X >= -6800 and pos.X <= -3900 and pos.Z >= -4750 and pos.Z <= -1650 then
+        return "Castle on the Sea"
+    end
+    if pos.X >= -16000 and pos.X <= -9800 and pos.Z >= -11500 and pos.Z <= -4800 then
+        return "Floating Turtle"
+    end
+    if pos.X >= 3500 and pos.X <= 7800 and pos.Z >= -2200 and pos.Z <= 2500 then
+        return "Hydra Island"
+    end
+    return nil
+end
+
+function TP3.valueIsTrue(value)
+    if value == true or value == 1 then return true end
+    if type(value) == "string" then
+        local s = TP3.lower(value)
+        return s == "true" or s == "yes" or s == "1" or s == "unlocked" or s == "defeated"
+    end
+    return false
+end
+
+function TP3.readUnlockFlag()
+    if _G.MinhHubThirdSeaPortalsUnlocked ~= nil then
+        return _G.MinhHubThirdSeaPortalsUnlocked == true
+    end
+    local roots = {LocalPlayer}
+    local data = LocalPlayer:FindFirstChild("Data")
+    if data then roots[#roots + 1] = data end
+    local positive, negative = false, false
+    local function inspect(name, value)
+        local n = TP3.lower(name):gsub("[^%w]", "")
+        local relevant = (string.find(n, "ripindra", 1, true) ~= nil and
+                (string.find(n, "defeat", 1, true) ~= nil or string.find(n, "kill", 1, true) ~= nil or string.find(n, "portal", 1, true) ~= nil))
+            or string.find(n, "thirdseaportalunlocked", 1, true) ~= nil
+            or string.find(n, "hydraportalunlocked", 1, true) ~= nil
+            or string.find(n, "mansionportalunlocked", 1, true) ~= nil
+        if not relevant then return end
+        if TP3.valueIsTrue(value) then positive = true else negative = true end
+    end
+    for _, root in ipairs(roots) do
+        local okA, attrs = pcall(function() return root:GetAttributes() end)
+        if okA and type(attrs) == "table" then
+            for name, value in pairs(attrs) do inspect(name, value) end
+        end
+        local okD, desc = pcall(function() return root:GetDescendants() end)
+        if okD then
+            for _, obj in ipairs(desc) do
+                if obj:IsA("BoolValue") or obj:IsA("IntValue") or obj:IsA("NumberValue") or obj:IsA("StringValue") then
+                    inspect(obj.Name, obj.Value)
+                end
+            end
+        end
+    end
+    if positive then return true end
+    if negative then return false end
+    return nil
+end
+
+function TP3.noticeDenied()
+    local now = tick()
+    if now < (TP3.denialSeenUntil or 0) then return true end
+    if now - (TP3.lastDenialScan or 0) < 2.5 then return false end
+    TP3.lastDenialScan = now
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return false end
+    local ok, descendants = pcall(function() return pg:GetDescendants() end)
+    if not ok then return false end
+    local scanned = 0
+    for _, obj in ipairs(descendants) do
+        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+            scanned = scanned + 1
+            if scanned > 1400 then break end
+            local t = TP3.lower(obj.Text)
+            if string.find(t, "cannot access this portal yet", 1, true)
+                or string.find(t, "you must defeat rip_indra", 1, true)
+                or string.find(t, "defeat rip indra to use", 1, true) then
+                TP3.denialSeenUntil = now + 45
+                TP3.status = "Portal khóa: yêu cầu hạ rip_indra trước"
+                _G.MinhHubThirdSeaPortalStatus = TP3.status
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function TP3.portalPosition(obj)
+    local ok, pos = pcall(function()
+        if obj:IsA("BasePart") then return obj.Position end
+        if obj:IsA("Model") then return obj:GetPivot().Position end
+        if obj:IsA("Folder") then
+            local part = obj:FindFirstChildWhichIsA("BasePart", true)
+            return part and part.Position or nil
+        end
+        return nil
+    end)
+    return ok and pos or nil
+end
+
+function TP3.isExplicitlyLocked(obj)
+    local function checkAttributes(inst)
+        local ok, attrs = pcall(function() return inst:GetAttributes() end)
+        if not ok or type(attrs) ~= "table" then return false end
+        for key, value in pairs(attrs) do
+            local k = TP3.lower(key):gsub("[^%w]", "")
+            if (k == "locked" or k == "islocked" or k == "disabled" or k == "isdisabled") and value == true then return true end
+            if (k == "open" or k == "isopen" or k == "unlocked" or k == "isenabled" or k == "active") and value == false then return true end
+            if (k == "state" or k == "status") and type(value) == "string" then
+                local v = TP3.lower(value)
+                if string.find(v, "locked", 1, true) or string.find(v, "closed", 1, true) or string.find(v, "disabled", 1, true) then return true end
+            end
+        end
+        return false
+    end
+    local node, depth = obj, 0
+    while node and depth < 5 do
+        if checkAttributes(node) then return true end
+        local nm = TP3.lower(node.Name)
+        if string.find(nm, "lockedportal", 1, true) or string.find(nm, "closedportal", 1, true) or string.find(nm, "disabledportal", 1, true) then
+            return true
+        end
+        if node:IsA("BoolValue") then
+            if (nm == "locked" or nm == "islocked" or nm == "disabled" or nm == "isdisabled") and node.Value == true then return true end
+            if (nm == "open" or nm == "isopen" or nm == "unlocked" or nm == "isenabled" or nm == "active") and node.Value == false then return true end
+        elseif node:IsA("StringValue") and (nm == "state" or nm == "status") then
+            local v = TP3.lower(node.Value)
+            if string.find(v, "locked", 1, true) or string.find(v, "closed", 1, true) or string.find(v, "disabled", 1, true) then return true end
+        end
+        node = node.Parent
+        depth = depth + 1
+    end
+    return false
+end
+
+function TP3.looksActive(obj, trigger)
+    if not obj or not obj.Parent or TP3.isExplicitlyLocked(obj) then return false end
+    local activeFx, touchPart, visiblePart = false, false, false
+    local function inspect(inst)
+        if inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
+            or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight") then
+            if inst.Enabled then activeFx = true end
+        elseif inst:IsA("BasePart") then
+            if inst.CanTouch then touchPart = true end
+            if inst.Transparency < 0.99 or inst.Material == Enum.Material.Neon or inst.Material == Enum.Material.ForceField then
+                visiblePart = true
+            end
+        end
+    end
+    inspect(obj)
+    local ok, desc = pcall(function() return obj:GetDescendants() end)
+    if ok then for _, inst in ipairs(desc) do inspect(inst) end end
+    if trigger and trigger.Parent and trigger.CanTouch then touchPart = true end
+    return (visiblePart and touchPart) or activeFx
+end
+
+function TP3.metadata(obj)
+    local bits, node, depth = {}, obj, 0
+    while node and depth < 4 do
+        bits[#bits + 1] = tostring(node.Name)
+        local ok, attrs = pcall(function() return node:GetAttributes() end)
+        if ok and type(attrs) == "table" then
+            for k, v in pairs(attrs) do
+                if type(v) == "string" or type(v) == "boolean" then
+                    bits[#bits + 1] = tostring(k) .. " " .. tostring(v)
+                end
+            end
+        end
+        if node.Name == "Map" then break end
+        node, depth = node.Parent, depth + 1
+    end
+    return TP3.lower(table.concat(bits, " "))
+end
+
+function TP3.triggerPart(obj, pos)
+    if not obj or not pos then return nil end
+    if obj:IsA("BasePart") then return obj end
+    local best, bestScore
+    local ok, desc = pcall(function() return obj:GetDescendants() end)
+    if not ok then return nil end
+    for _, child in ipairs(desc) do
+        if child:IsA("BasePart") then
+            local dXZ = TP3.distXZ(child.Position, pos)
+            local dY = math.abs(child.Position.Y - pos.Y)
+            local widest = math.max(child.Size.X, child.Size.Z)
+            local thinnest = math.min(child.Size.X, child.Size.Z)
+            local isFlatPad = widest >= 4 and child.Size.Y <= math.max(3, thinnest * 0.45)
+            local score = dXZ * 2 + dY * 0.18
+                + (child.CanTouch and -24 or 22)
+                + (child.Transparency >= 1 and 18 or 0)
+                + (child.CanCollide and -3 or 0)
+            if isFlatPad then score = score - 65 end
+            if child.Size.Y > widest * 1.2 then score = score + 55 end
+            if dXZ <= 35 and (not bestScore or score < bestScore) then
+                best, bestScore = child, score
+            end
+        end
+    end
+    return best
+end
+
+function TP3.standPosition(portal)
+    if not portal or not portal.position then return nil end
+    local anchor = portal.position
+    local obj = portal.instance
+    local parts = {}
+    if obj and obj.Parent then
+        if obj:IsA("BasePart") then
+            parts[#parts + 1] = obj
+        else
+            local ok, desc = pcall(function() return obj:GetDescendants() end)
+            if ok then
+                for _, child in ipairs(desc) do
+                    if child:IsA("BasePart") then parts[#parts + 1] = child end
+                end
+            end
+        end
+    end
+    local best, bestScore
+    for _, part in ipairs(parts) do
+        local dXZ = TP3.distXZ(part.Position, anchor)
+        local widest = math.max(part.Size.X, part.Size.Z)
+        local thinnest = math.min(part.Size.X, part.Size.Z)
+        local flatPad = widest >= 4 and part.Size.Y <= math.max(3, thinnest * 0.45)
+        if flatPad and dXZ <= 28 and math.abs(part.Position.Y - anchor.Y) <= 120 then
+            local score = part.Position.Y + dXZ * 0.06 + (part.CanTouch and -1.0 or 0)
+            if not bestScore or score < bestScore then best, bestScore = part, score end
+        end
+    end
+    if best then
+        return Vector3.new(best.Position.X, best.Position.Y + best.Size.Y * 0.5 + 2.0, best.Position.Z)
+    end
+    local trigger = portal.trigger
+    if trigger and trigger.Parent then
+        local widest = math.max(trigger.Size.X, trigger.Size.Z)
+        if trigger.Size.Y >= 8 and trigger.Size.Y > widest * 1.2 then
+            return Vector3.new(trigger.Position.X, trigger.Position.Y - trigger.Size.Y * 0.5 + 2.0, trigger.Position.Z)
+        end
+    end
+    return Vector3.new(anchor.X, anchor.Y + 2.0, anchor.Z)
+end
+
+function TP3.collectPortals(islandName, forceRefresh)
+    local now = tick()
+    local cache = TP3.cache[islandName]
+    if not forceRefresh and cache and now - (cache.at or 0) < 2.0 then
+        local valid = true
+        for _, c in ipairs(cache.items) do
+            if not c.instance or not c.instance.Parent
+                or TP3.isExplicitlyLocked(c.instance)
+                or not TP3.looksActive(c.instance, c.trigger) then
+                valid = false
+                break
+            end
+        end
+        if valid then return cache.items end
+    end
+    local info = TP3.hubs[islandName]
+    if not info then return {} end
+    if TP3.noticeDenied() then
+        TP3.cache[islandName] = {at = now, items = {}}
+        return {}
+    end
+    if TP3.readUnlockFlag() == false then
+        TP3.status = "Portal chưa mở (chưa hạ rip_indra) — bay đường thường"
+        _G.MinhHubThirdSeaPortalStatus = TP3.status
+        TP3.cache[islandName] = {at = now, items = {}}
+        return {}
+    end
+    local map = workspace:FindFirstChild("Map")
+    if not map then return {} end
+    local found = {}
+    local ok, desc = pcall(function() return map:GetDescendants() end)
+    if not ok then return {} end
+    for _, obj in ipairs(desc) do
+        local allowedClass = obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder")
+        local nm = TP3.lower(obj.Name)
+        local namedPortal = string.find(nm, "portal", 1, true) ~= nil or string.find(nm, "teleport", 1, true) ~= nil
+        if allowedClass and namedPortal then
+            local pos = TP3.portalPosition(obj)
+            if pos and TP3.distXZ(pos, info.portal) <= (islandName == "Castle on the Sea" and 520 or 330)
+                and math.abs(pos.Y - info.portal.Y) <= 520 then
+                local trigger = TP3.triggerPart(obj, pos)
+                if TP3.looksActive(obj, trigger) then
+                    local existing
+                    for _, c in ipairs(found) do
+                        if (c.position - pos).Magnitude <= 12 then existing = c break end
+                    end
+                    if existing then
+                        existing.meta = existing.meta .. " " .. TP3.metadata(obj)
+                    else
+                        found[#found + 1] = {instance = obj, trigger = trigger, position = pos, meta = TP3.metadata(obj)}
+                    end
+                end
+            end
+        end
+    end
+    TP3.cache[islandName] = {at = now, items = found}
+    TP3.status = (#found == 0) and ("Chưa xác minh portal hoạt động tại " .. islandName)
+        or ("Đã quét thấy " .. #found .. " portal tại " .. islandName)
+    _G.MinhHubThirdSeaPortalStatus = TP3.status
+    return found
+end
+
+function TP3.pickCastlePortal(targetIsland)
+    local portals = TP3.collectPortals("Castle on the Sea", false)
+    if #portals == 0 then return nil end
+    local target = TP3.lower(targetIsland)
+    for _, p in ipairs(portals) do
+        if target == "hydra island" and string.find(p.meta, "hydra", 1, true) then return p end
+        if target == "floating turtle" and (string.find(p.meta, "mansion", 1, true)
+            or string.find(p.meta, "turtle", 1, true)) then return p end
+    end
+    if #portals < 3 then return nil end
+    table.sort(portals, function(a, b) return a.position.X < b.position.X end)
+    if target == "floating turtle" then return portals[2] end
+    if target == "hydra island" then return portals[#portals] end
+    return nil
+end
+
+function TP3.findEntry(fromIsland, targetIsland, forceRefresh)
+    if fromIsland == "Castle on the Sea" then
+        return TP3.pickCastlePortal(targetIsland)
+    end
+    if fromIsland ~= "Floating Turtle" and fromIsland ~= "Hydra Island" then return nil end
+    local items = TP3.collectPortals(fromIsland, forceRefresh == true)
+    if #items == 0 then return nil end
+    local best, bestScore
+    local anchor = TP3.hubs[fromIsland].portal
+    for _, item in ipairs(items) do
+        local score = TP3.distXZ(item.position, anchor)
+        if not bestScore or score < bestScore then best, bestScore = item, score end
+    end
+    return best
+end
+
+function TP3.buildRoute(fromIsland, targetIsland)
+    if not fromIsland or not targetIsland or fromIsland == targetIsland then return nil end
+    if fromIsland == "Castle on the Sea" then return {targetIsland} end
+    if targetIsland == "Castle on the Sea" then return {"Castle on the Sea"} end
+    return {"Castle on the Sea", targetIsland}
+end
+
+function TP3.makePlan(fromPos, targetPos)
+    if not World3 or _G.__MHThirdSeaPortalBypass then return nil end
+    local fromIsland = TP3.classify(fromPos)
+    local targetIsland = TP3.classify(targetPos)
+    if not fromIsland or not targetIsland or fromIsland == targetIsland then return nil end
+    local route = TP3.buildRoute(fromIsland, targetIsland)
+    if not route then return nil end
+    local entries = {}
+    local current = fromIsland
+    for index, nextIsland in ipairs(route) do
+        local edgeKey = current .. ">" .. nextIsland
+        local entry
+        if tick() >= (TP3.deniedUntil[edgeKey] or 0) then
+            entry = TP3.findEntry(current, nextIsland, false)
+        end
+        if index == 1 and not entry then
+            TP3.status = "Chưa xác minh cổng " .. current .. " → " .. nextIsland .. "; bay thường"
+            _G.MinhHubThirdSeaPortalStatus = TP3.status
+            return nil
+        end
+        entries[#entries + 1] = {from = current, target = nextIsland, portal = entry}
+        current = nextIsland
+    end
+    if current ~= targetIsland or #entries == 0 then return nil end
+    return {from = fromIsland, target = targetIsland, route = route, entries = entries}
+end
+
+function TP3.getRoot(fallback)
+    local char = LocalPlayer and LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root and root.Parent then return root end
+    return fallback and fallback.Parent and fallback or nil
+end
+
+function TP3.moveRootTo(targetPos, speed, active)
+    local started = tick()
+    local root = TP3.getRoot(nil)
+    if not root then return false end
+    local spd = math.clamp(tonumber(speed) or 190, 70, 360)
+    while tick() - started < 85 do
+        if active and not active() then return false end
+        root = TP3.getRoot(root)
+        if not root then return false end
+        local delta = targetPos - root.Position
+        local dist = delta.Magnitude
+        if dist <= 3 then
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            return true
+        end
+        local dt = math.min(RunService.Heartbeat:Wait(), 0.1)
+        if active and not active() then return false end
+        root = TP3.getRoot(root)
+        if not root then return false end
+        delta = targetPos - root.Position
+        dist = delta.Magnitude
+        if dist <= 3 then return true end
+        local step = math.min(dist, spd * dt)
+        local nextPos = root.Position + delta.Unit * step
+        local flat = Vector3.new(delta.X, 0, delta.Z)
+        local look = flat.Magnitude > 0.05 and (nextPos + flat.Unit) or (nextPos + root.CFrame.LookVector)
+        root.CFrame = CFrame.new(nextPos, look)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        local character = root.Parent
+        if character then
+            for _, part in ipairs(character:GetChildren()) do
+                if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
+            end
+        end
+    end
+    return false
+end
+
+function TP3.touchPortal(portal, standPos)
+    local root = TP3.getRoot(nil)
+    local part = portal and portal.trigger
+    if not root or not part or not part.Parent then return false end
+    local safePos = standPos or TP3.standPosition(portal)
+    if not safePos then return false end
+    root.CFrame = CFrame.new(safePos)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    if typeof(firetouchinterest) == "function" then
+        pcall(function() firetouchinterest(root, part, 0) end)
+        task.wait(0.12)
+        pcall(function() firetouchinterest(root, part, 1) end)
+    end
+    return true
+end
+
+function TP3.execute(initialRoot, goalCF, speed, active, plan)
+    if not plan or not goalCF or type(plan.entries) ~= "table" then return false end
+    for _, hop in ipairs(plan.entries) do
+        if active and not active() then return false end
+        local root = TP3.getRoot(initialRoot)
+        if not root then return false end
+        local here = TP3.classify(root.Position)
+        if here == hop.target then
+            -- đã tới đảo đích của chặng này
+        elseif here ~= hop.from then
+            TP3.status = "Vị trí đổi giữa hành trình; hủy tuyến portal"
+            _G.MinhHubThirdSeaPortalStatus = TP3.status
+            return false
+        else
+            local portal = hop.portal
+            local usable = portal and portal.instance and portal.instance.Parent
+                and not TP3.isExplicitlyLocked(portal.instance)
+                and TP3.looksActive(portal.instance, portal.trigger)
+            if not usable then portal = TP3.findEntry(hop.from, hop.target, true) end
+            if not portal then
+                TP3.status = "Không thấy cổng " .. hop.from .. " → " .. hop.target .. "; bay thường"
+                _G.MinhHubThirdSeaPortalStatus = TP3.status
+                if hop.from == plan.from then return false end
+                return TP3.moveRootTo(goalCF.Position, speed, active)
+            end
+            TP3.status = "Đang vào " .. hop.from .. " → " .. hop.target
+            _G.MinhHubThirdSeaPortalStatus = TP3.status
+            local standPos = TP3.standPosition(portal)
+            if not standPos then return false end
+            if not TP3.moveRootTo(standPos, speed, active) then return false end
+            if active and not active() then return false end
+            if not TP3.touchPortal(portal, standPos) then return false end
+
+            local deadline = tick() + 15
+            local arrivedIsland
+            local retouches, lastTouchAt = 0, tick()
+            while tick() < deadline do
+                if active and not active() then return false end
+                local r = TP3.getRoot(initialRoot)
+                if not r then return false end
+                local nowIsland = TP3.classify(r.Position)
+                if nowIsland == hop.from and retouches < 4 and tick() - lastTouchAt >= 2 then
+                    retouches = retouches + 1
+                    lastTouchAt = tick()
+                    pcall(TP3.touchPortal, portal, standPos)
+                end
+                if nowIsland == hop.target then arrivedIsland = nowIsland break end
+                if nowIsland and nowIsland ~= hop.from and nowIsland ~= hop.target then break end
+                task.wait(0.12)
+            end
+            if arrivedIsland ~= hop.target then
+                TP3.deniedUntil[hop.from .. ">" .. hop.target] = tick() + 30
+                TP3.status = "Portal không xác nhận chuyển đảo; thử lại sau"
+                _G.MinhHubThirdSeaPortalStatus = TP3.status
+                TP3.cache = {}
+                return false
+            end
+            TP3.cache = {}
+            TP3.status = "Đã qua portal: " .. hop.target
+            _G.MinhHubThirdSeaPortalStatus = TP3.status
+        end
+    end
+    if active and not active() then return false end
+    local finalRoot = TP3.getRoot(initialRoot)
+    if not finalRoot then return false end
+    if TP3.classify(finalRoot.Position) ~= plan.target then return false end
+    local reached = TP3.moveRootTo(goalCF.Position, speed, active)
+    finalRoot = TP3.getRoot(initialRoot)
+    if reached and finalRoot then
+        finalRoot.CFrame = goalCF
+        finalRoot.AssemblyLinearVelocity = Vector3.zero
+        finalRoot.AssemblyAngularVelocity = Vector3.zero
+    end
+    return reached
+end
+
+-- =========================================================
+-- SEA 2: TRANSIT THUYỀN MA (dùng chung cho Raid)
+-- =========================================================
+function Q.enterIfNeeded(hrp, pos, sourceKey, targetName)
+    if not hrp or not pos then return false end
+    if not World2 then return false end
+
+    local shipEntrance = Vector3.new(923.21252441406, 126.9760055542, 32852.83203125)
+    local graveyardExitRemote = Vector3.new(-6508.5581054688, 5000.034996032715, -132.83953857422)
+    local graveyardExitAnchor = Vector3.new(-6500.94, 87.60, -123.19)
+    local shipExitAnchor = Vector3.new(922.90, 128.40, 32841.96)
+
+    local forceShipTarget = string.find(string.lower(tostring(targetName or "")), "cursed captain", 1, true) ~= nil
+    local targetInShip, targetSidePending = Q.getStableCursedShipTargetSide(pos, sourceKey, forceShipTarget)
+    local playerInShip = Q.isCursedShipPosition(hrp.Position)
+    Q.CursedShipTransit = Q.CursedShipTransit or {phase = "idle", direction = nil, nextAttemptAt = 0, attempts = 0}
+    local transit = Q.CursedShipTransit
+
+    if targetSidePending then
+        transit.phase = "confirming-target-side"
+        return true
+    end
+    if targetInShip == playerInShip then
+        transit.phase = playerInShip and "inside" or "outside"
+        transit.direction = nil
+        transit.nextAttemptAt = 0
+        transit.attempts = 0
+        return false
+    end
+
+    local direction = targetInShip and "enter" or "exit"
+    local now = tick()
+    if now < (transit.nextAttemptAt or 0) then return true end
+    if transit.direction ~= direction then
+        transit.direction = direction
+        transit.attempts = 0
+    end
+    transit.phase = direction == "enter" and "entering" or "exiting"
+    transit.nextAttemptAt = now + 5
+
+    local commF = getCommF()
+    if not commF then
+        transit.nextAttemptAt = now + 1.5
+        return true
+    end
+
+    if direction == "enter" then
+        local liveRoot = getPlayerRoot()
+        if not liveRoot then transit.nextAttemptAt = tick() + 1 return true end
+        if (liveRoot.Position - graveyardExitAnchor).Magnitude > 85 then
+            transit.phase = "flying-to-graveyard-gate"
+            local okFly = pcall(function()
+                flyTo(CFrame.new(graveyardExitAnchor + Vector3.new(0, 5, 0)), math.max(flySpeed, 220), function()
+                    return getPlayerRoot() ~= nil
+                end)
+            end)
+            local afterRoot = getPlayerRoot()
+            if not okFly or not afterRoot or (afterRoot.Position - graveyardExitAnchor).Magnitude > 130 then
+                transit.attempts = (transit.attempts or 0) + 1
+                transit.nextAttemptAt = tick() + 1.5
+                return true
+            end
+            task.wait(0.35)
+        end
+    else
+        local liveRoot = getPlayerRoot()
+        if not liveRoot then transit.nextAttemptAt = tick() + 1 return true end
+        if (liveRoot.Position - shipExitAnchor).Magnitude > 25 then
+            transit.phase = "flying-to-ship-exit"
+            local okFly = pcall(function()
+                flyTo(CFrame.new(shipExitAnchor), math.max(flySpeed, 220), function()
+                    return getPlayerRoot() ~= nil
+                end)
+            end)
+            local afterRoot = getPlayerRoot()
+            if not okFly or not afterRoot or (afterRoot.Position - shipExitAnchor).Magnitude > 40 then
+                transit.attempts = (transit.attempts or 0) + 1
+                transit.nextAttemptAt = tick() + 1.5
+                return true
+            end
+            task.wait(0.35)
+        end
+    end
+
+    local requestedEntrance = targetInShip and shipEntrance or graveyardExitRemote
+    local okEntrance = pcall(function()
+        commF:InvokeServer("requestEntrance", requestedEntrance)
+    end)
+    if not okEntrance then
+        transit.attempts = (transit.attempts or 0) + 1
+        transit.nextAttemptAt = tick() + math.min(6, 1.5 + transit.attempts * 1.25)
+        return true
+    end
+
+    local reached = false
+    for _ = 1, 10 do
+        task.wait(0.15)
+        local r = getPlayerRoot()
+        if r and Q.isCursedShipPosition(r.Position) == targetInShip then reached = true break end
+    end
+    if reached then
+        transit.phase = targetInShip and "inside" or "outside"
+        transit.direction = nil
+        transit.attempts = 0
+        transit.nextAttemptAt = tick() + 0.75
+    else
+        transit.attempts = (transit.attempts or 0) + 1
+        transit.phase = "retry-" .. direction
+        transit.nextAttemptAt = tick() + math.min(6, 1.5 + transit.attempts * 1.25)
+    end
+    return true
+end
+
+-- =========================================================
+-- VŨ KHÍ
+-- =========================================================
+local function isMatchingWeaponType(tool, targetType)
+    if not tool or not tool:IsA("Tool") then return false end
+    local target = string.lower(tostring(targetType or "Melee"))
+    local name = string.lower(tool.Name)
+    local tip = ""
+    pcall(function() tip = string.lower(tostring(tool.ToolTip or "")) end)
+    local attr = tool:GetAttribute("ToolTipType") or tool:GetAttribute("Type")
+    if attr ~= nil then tip = string.lower(tostring(attr)) end
+    local value = tool:FindFirstChild("ToolTipType")
+    if value and value:IsA("StringValue") then tip = string.lower(value.Value) end
+
+    if target == "melee" then
+        if tip == "melee" then return true end
+        local keys = {"combat", "black leg", "electro", "fishman karate", "dragon claw", "superhuman", "death step", "sharkman karate", "electric claw", "dragon talon", "godhuman", "sanguine art"}
+        for _, key in ipairs(keys) do if string.find(name, key, 1, true) then return true end end
+        return false
+    elseif target == "sword" then
+        if tip == "sword" then return true end
+        local keys = {"katana", "saber", "cutlass", "sword", "yoru", "pole", "pipe", "trident", "scythe", "dagger", "bisento", "soul cane", "fox lamp", "cursed dual", "true triple", "hallow", "warden", "tushita", "yama", "shisui", "spikey trident", "dark blade"}
+        for _, key in ipairs(keys) do if string.find(name, key, 1, true) then return true end end
+        return false
+    elseif target == "blox fruit" or target == "fruit" then
+        if tip == "blox fruit" or tip == "fruit" then return true end
+        if tool:FindFirstChild("Fruit") ~= nil or tool:GetAttribute("Fruit") ~= nil or tool:GetAttribute("OriginalName") ~= nil then return true end
+        if tip ~= "" and tip ~= "blox fruit" then return false end
+        if string.find(name, "%-") or string.find(name, "fruit", 1, true) then return true end
+        return false
+    elseif target == "gun" then
+        if tip == "gun" then return true end
+        if tool:FindFirstChild("RemoteFunctionShoot") or tool:FindFirstChild("RemoteEventShootGun") then return true end
+        if tip ~= "" then return false end
+        local keys = {"flintlock", "musket", "slingshot", "bazooka", "cannon", "rifle", "blaster", "kabucha", "dragonstorm", "guitar", "bow", "acidum", "hellfire", "revolver", "pistol"}
+        for _, key in ipairs(keys) do if string.find(name, key, 1, true) then return true end end
+        return false
+    end
+    return false
+end
+
+equipSelectedWeapon = function(weaponName)
+    local targetW = tostring(weaponName or selectedWeapon or "Melee")
+    if targetW ~= "Melee" and targetW ~= "Sword" and targetW ~= "Blox Fruit" and targetW ~= "Gun" then targetW = "Melee" end
+    selectedWeapon, _G.SelectWeapon = targetW, targetW
+
+    local character = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not character or not backpack or not humanoid or humanoid.Health <= 0 then return false end
+
+    local currentTool = character:FindFirstChildOfClass("Tool")
+    if currentTool and isMatchingWeaponType(currentTool, targetW) then return true end
+
+    for _, tool in ipairs(backpack:GetChildren()) do
+        if tool:IsA("Tool") and isMatchingWeaponType(tool, targetW) then
+            pcall(function() humanoid:EquipTool(tool) end)
+            task.wait(0.1)
+            if character:FindFirstChildOfClass("Tool") == tool then return true end
+            pcall(function() tool.Parent = character end)
+            task.wait(0.1)
+            if character:FindFirstChildOfClass("Tool") == tool then return true end
+        end
+    end
+    return false
+end
+_G.EquipWeapon = equipSelectedWeapon
+
+-- =========================================================
+-- RAID
+-- =========================================================
+do
+-- =========================================================
+-- RAID MODULE v3 (viết lại): Mua chip -> Start -> Farm -> Kill Aura
+-- Giữ nguyên tên biến/hàm mà phần còn lại của script đang dùng.
+-- Nguyên tắc: mỗi giai đoạn có điều kiện vào/ra rõ ràng, có cooldown tăng dần
+-- khi thất bại, có session token để hủy sạch, không bao giờ mua/start khi đang ở trong Raid.
+-- =========================================================
+local RAID_CHIP_SERVER_NAMES = {
+    ["Flame"]   = {"Flame"},
+    ["Ice"]     = {"Ice"},
+    ["Quake"]   = {"Quake"},
+    ["Light"]   = {"Light"},
+    ["Dark"]    = {"Dark"},
+    ["Spider"]  = {"String", "Spider"},
+    ["Magma"]   = {"Magma"},
+    ["Buddha"]  = {"Human: Buddha", "Buddha"},
+    ["Sand"]    = {"Sand"},
+    ["Dough"]   = {"Dough"},
+    ["Phoenix"] = {"Bird: Phoenix", "Phoenix"},
+}
+
+RAID_FIXED = {
+    debug = false,
+    buyCooldown = 10,
+    startCooldown = 8,
+    arrivalDistance = 7,
+    detectorWaitTimeout = 12,
+    clickRetries = 2,
+    lockHeight = 22,
+    session = 0,
+    running = false,
+    starting = false,
+    buying = false,
+    actionBusy = false,
+    actionKind = nil,
+    farmWorkerActive = false,
+    nextFarmAt = 0,
+    coordinatorState = "Idle",
+    awaitingExit = false,
+    exitDeadline = nil,
+    flying = false,
+    flightToken = 0,
+    nextBuyAt = 0,
+    nextStartAt = 0,
+    buyFailStreak = 0,
+    startFailStreak = 0,
+    currentIsland = 0,
+    lastStatus = "Idle",
+    activeReason = nil,
+    killAuraActive = false,
+    killAuraRadius = 200,
+    killAuraMaxTargets = 15,
+    auraConnection = nil,
+    auraHoldCF = nil,
+    auraIsland = 0,
+    auraGroundY = 0,
+    baseReady = false,
+    baseIslands = {},
+    entered = false,
+    mapRadius = 1450,
+    flightTween = nil,
+    lockConnection = nil,
+    lockEnemy = nil,
+    noclipConnection = nil,
+    noclipEnabled = false,
+    holdConnection = nil,
+    holdCF = nil,
+    finalIsland = 5,
+    completed = false,
+    activeSince = nil,
+    wasActive = false,
+    _nextActionAt = 0,
+    _startVerifyUntil = nil,
+}
+_G.MHRaidFixed = RAID_FIXED
+
+function RAID_FIXED.height()
+    return math.clamp(tonumber(RAID_FIXED.lockHeight) or 22, 0, 100)
+end
+
+raidFarmEnabled = function() return (autoRaidEnabled or _G.Dungeon) and true or false end
+local function raidStartEnabled() return (autoStartRaidEnabled or _G.StartRaid == true) and true or false end
+local function raidBuyEnabled() return (autoBuyChipEnabled or _G.AutoBuyChip == true) and true or false end
+
+local function raidLog(...)
+    if RAID_FIXED.debug then print("[RaidFix]", ...) end
+end
+
+local function setStatus(msg)
+    if msg and msg ~= "" then RAID_FIXED.lastStatus = msg end
+end
+
+-- ---------- Noclip / giữ vị trí ----------
+function setRaidNoclip(state)
+    RAID_FIXED.noclipEnabled = state == true
+    if state then
+        if RAID_FIXED.noclipConnection then return end
+        RAID_FIXED.noclipConnection = RunService.Stepped:Connect(function()
+            if not RAID_FIXED.noclipEnabled then return end
+            local character = LocalPlayer.Character
+            if not character then return end
+            local root0 = character:FindFirstChild("HumanoidRootPart")
+            if root0 and not root0:FindFirstChild("BananaAntiFall") then
+                local bv = Instance.new("BodyVelocity")
+                bv.Name = "BananaAntiFall"
+                bv.Velocity = Vector3.zero
+                bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+                bv.Parent = root0
+            end
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then part.CanCollide = false end
+            end
+        end)
+    else
+        pcall(function()
+            local root0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            local bv = root0 and root0:FindFirstChild("BananaAntiFall")
+            if bv then bv:Destroy() end
+        end)
+        if RAID_FIXED.noclipConnection then
+            pcall(function() RAID_FIXED.noclipConnection:Disconnect() end)
+            RAID_FIXED.noclipConnection = nil
+        end
+    end
+end
+
+function restoreCharacterCollision()
+    local character = LocalPlayer.Character
+    if not character then return end
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and (part.Name == "HumanoidRootPart" or part.CanCollide == false) then
+            pcall(function() part.CanCollide = true end)
+        end
+    end
+end
+
+function setRaidHold(cf)
+    RAID_FIXED.holdCF = cf
+    if cf then
+        if RAID_FIXED.holdConnection then return end
+        RAID_FIXED.holdConnection = RunService.Heartbeat:Connect(function()
+            local c = RAID_FIXED.holdCF
+            local hrp = getPlayerRoot()
+            if c and hrp then
+                hrp.CFrame = c
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end
+        end)
+    elseif RAID_FIXED.holdConnection then
+        pcall(function() RAID_FIXED.holdConnection:Disconnect() end)
+        RAID_FIXED.holdConnection = nil
+    end
+end
+
+-- ---------- Chip / công cụ ----------
+local function hasSpecialMicrochip()
+    local function scan(container)
+        if not container then return false end
+        if container:FindFirstChild("Special Microchip") then return true end
+        for _, tool in ipairs(container:GetChildren()) do
+            if tool:IsA("Tool") and string.find(string.lower(tool.Name), "microchip", 1, true) then return true end
+        end
+        return false
+    end
+    return scan(LocalPlayer:FindFirstChild("Backpack")) or scan(LocalPlayer.Character)
+end
+
+local function unequipRaidTools()
+    pcall(function()
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if humanoid then humanoid:UnequipTools() end
+    end)
+end
+
+-- ---------- Phòng chờ ----------
+local function getRaidRoomTarget()
+    if World2 then
+        return CFrame.new(-6438.73535, 250.645355, -4501.50684)
+    elseif World3 then
+        return CFrame.new(-5017.40869, 314.844055, -2823.0127)
+    end
+    return nil
+end
+
+-- ---------- Đọc trạng thái Raid ----------
+local function getRaidTimer()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local main = pg and pg:FindFirstChild("Main")
+    return main and main:FindFirstChild("Timer")
+end
+
+local function getRaidLocations()
+    local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+    if not worldOrigin then return nil end
+    return worldOrigin:FindFirstChild("Locations") or worldOrigin:FindFirstChild("Locations", true)
+end
+
+local function getRaidIsland(index)
+    local locations = getRaidLocations()
+    if not locations then return nil end
+    local name = "Island " .. tostring(index)
+    return locations:FindFirstChild(name) or locations:FindFirstChild(name, true)
+end
+
+local function getPivotPosition(obj)
+    if not obj then return nil end
+    local ok, cf = pcall(function()
+        if obj:IsA("BasePart") then return obj.CFrame end
+        return obj:GetPivot()
+    end)
+    return ok and cf or nil
+end
+
+-- Snapshot các "Island N" có sẵn lúc chưa Raid để không nhầm là đảo Raid.
+local islandCache = {at = 0, list = {}}
+
+local function refreshBaseline(timerOn)
+    local loc = getRaidLocations()
+    if not loc then return end
+    for i = 1, 8 do
+        local base = RAID_FIXED.baseIslands[i]
+        if base and not base.Parent then
+            RAID_FIXED.baseIslands[i] = nil
+            islandCache.at = 0
+        end
+    end
+    if not RAID_FIXED.baseReady and not timerOn and not RAID_FIXED.wasActive then
+        for i = 1, 8 do
+            RAID_FIXED.baseIslands[i] = loc:FindFirstChild("Island " .. i, true)
+        end
+        RAID_FIXED.baseReady = true
+        islandCache.at = 0
+    end
+end
+
+-- Danh sách đảo Raid thật (không phải baseline), cache 0.25s để đỡ tốn FindFirstChild đệ quy.
+local function getRealIslands()
+    local now = tick()
+    if now - islandCache.at < 0.25 then return islandCache.list end
+    local list = {}
+    for i = 1, 8 do
+        local inst = getRaidIsland(i)
+        if inst and RAID_FIXED.baseIslands[i] ~= inst then
+            local cf = getPivotPosition(inst)
+            if cf then list[#list + 1] = {index = i, inst = inst, pos = cf.Position} end
+        end
+    end
+    islandCache.at = now
+    islandCache.list = list
+    return list
+end
+
+local function getIslandPos(index)
+    for _, it in ipairs(getRealIslands()) do
+        if it.index == index then return it.pos end
+    end
+    return nil
+end
+
+-- Khoảng cách NGANG (X/Z) tới đảo Raid gần nhất.
+local function getRaidMapDistance()
+    local hrp = getPlayerRoot()
+    if not hrp then return math.huge, nil end
+    local best, bestIdx = math.huge, nil
+    for _, it in ipairs(getRealIslands()) do
+        local dx = hrp.Position.X - it.pos.X
+        local dz = hrp.Position.Z - it.pos.Z
+        local dy = math.abs(hrp.Position.Y - it.pos.Y)
+        local d = math.sqrt(dx * dx + dz * dz)
+        if dy <= 2200 and d < best then best, bestIdx = d, it.index end
+    end
+    return best, bestIdx
+end
+
+local function isInRaidMap()
+    local d, idx = getRaidMapDistance()
+    return d <= (tonumber(RAID_FIXED.mapRadius) or 1450), d, idx
+end
+
+isRaidActive = function()
+    local ok, active = pcall(function()
+        local timer = getRaidTimer()
+        local timerOn = timer ~= nil and timer.Visible == true
+        refreshBaseline(timerOn)
+        local inMap, _, mapIdx = isInRaidMap()
+
+        -- Raid đã hoàn thành: không coi là "đang chạy" cho tới khi rời map hoặc có Raid mới (Timer bật lại).
+        if RAID_FIXED.completed then
+            if timerOn then
+                RAID_FIXED.completed = false
+                RAID_FIXED.awaitingExit = false
+                RAID_FIXED.entered = false
+                RAID_FIXED.activeSince = nil
+                RAID_FIXED.currentIsland = 0
+            elseif not inMap then
+                RAID_FIXED.completed = false
+            else
+                RAID_FIXED.activeReason = nil
+                return false
+            end
+        end
+
+        if timerOn then
+            RAID_FIXED.activeReason = "Timer"
+            RAID_FIXED.wasActive = true
+            return true
+        end
+
+        local islands = getRealIslands()
+        if #islands > 0 then
+            if inMap then
+                RAID_FIXED.activeReason = "Island " .. tostring(mapIdx or "?")
+                RAID_FIXED.wasActive = true
+                return true
+            end
+            -- Có đảo mới nhưng mình chưa tới: cần thấy quái gần đảo mới tính là Raid thật.
+            local ef = workspace:FindFirstChild("Enemies")
+            if ef then
+                for _, m in ipairs(ef:GetChildren()) do
+                    local mh = m:FindFirstChild("HumanoidRootPart")
+                    if mh then
+                        for _, it in ipairs(islands) do
+                            if (mh.Position - it.pos).Magnitude <= 650 then
+                                RAID_FIXED.activeReason = "Island " .. it.index .. " (quái)"
+                                RAID_FIXED.wasActive = true
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        RAID_FIXED.activeReason = nil
+        RAID_FIXED.activeSince = nil
+        RAID_FIXED.entered = false
+        if RAID_FIXED.wasActive then
+            -- Raid vừa kết thúc: reset baseline và cooldown để chu kỳ mới chạy ngay.
+            RAID_FIXED.wasActive = false
+            RAID_FIXED.baseIslands = {}
+            RAID_FIXED.baseReady = false
+            RAID_FIXED.nextStartAt = 0
+            RAID_FIXED.nextBuyAt = 0
+            islandCache.at = 0
+        end
+        return false
+    end)
+    return ok and active == true
+end
+
+local function detectRaidEntry()
+    if isRaidActive() then return true, RAID_FIXED.activeReason or "RaidActive" end
+    local inMap, _, idx = isInRaidMap()
+    if inMap then
+        RAID_FIXED.activeReason = "Island " .. tostring(idx or "?")
+        RAID_FIXED.wasActive = true
+        return true, RAID_FIXED.activeReason
+    end
+    -- Vừa Start xong và đã bị đưa đi xa phòng chờ -> coi như đang vào Raid.
+    if (tonumber(RAID_FIXED._startVerifyUntil) or 0) > tick() then
+        local root, lobby = getPlayerRoot(), getRaidRoomTarget()
+        if root and lobby and (root.Position - lobby.Position).Magnitude > 1100 then
+            RAID_FIXED.activeReason = "PendingRaidTeleport"
+            return true, RAID_FIXED.activeReason
+        end
+    end
+    return false, "NotInRaid"
+end
+
+-- Chỉ cho phép bay đi farm khi nhân vật THỰC SỰ đã ở trong map Raid.
+local function playerInsideRaid()
+    local root = getPlayerRoot()
+    if not root then return false end
+    local lobby = getRaidRoomTarget()
+    local nearLobby = lobby ~= nil and (root.Position - lobby.Position).Magnitude < 700
+    if nearLobby then return false end
+    for _, it in ipairs(getRealIslands()) do
+        if (it.pos - root.Position).Magnitude <= 1500 then return true end
+    end
+    local timer = getRaidTimer()
+    if timer and timer.Visible == true and lobby and (root.Position - lobby.Position).Magnitude > 1500 then
+        return true
+    end
+    return false
+end
+
+-- ---------- Bay ----------
+function cancelRaidFlight()
+    RAID_FIXED.flightToken += 1
+    RAID_FIXED.flying = false
+    if RAID_FIXED.flightTween then
+        pcall(function() RAID_FIXED.flightTween:Cancel() end)
+        RAID_FIXED.flightTween = nil
+    end
+    local hrp = getPlayerRoot()
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end
+end
+
+local function raidFlyTo(targetCFrame, speed, keepGoing)
+    local hrp = getPlayerRoot()
+    if not hrp then return false end
+
+    -- Sea 2: qua cổng Thuyền Ma nếu đích nằm bên kia.
+    if World2 and Q.enterIfNeeded then
+        local targetInShip = Q.isCursedShipPosition(targetCFrame.Position)
+        local deadline = tick() + 45
+        while tick() < deadline do
+            if keepGoing and not keepGoing() then return false end
+            local root = getPlayerRoot()
+            if not root then return false end
+            if Q.isCursedShipPosition(root.Position) == targetInShip then break end
+            local okT, busy = pcall(Q.enterIfNeeded, root, targetCFrame.Position, "raid")
+            if not okT then
+                setStatus("Lỗi khi qua cổng Thuyền Ma: " .. tostring(busy))
+                return false
+            end
+            if not busy then break end
+            task.wait(0.3)
+        end
+        hrp = getPlayerRoot()
+        if not hrp then return false end
+        if Q.isCursedShipPosition(hrp.Position) ~= targetInShip then
+            setStatus("Chưa qua được cổng Thuyền Ma; tạm dừng bay Raid")
+            return false
+        end
+    end
+
+    local spd = math.clamp(tonumber(speed or flySpeed) or 190, 60, 350)
+    setRaidNoclip(true)
+    setRaidHold(nil)
+    if RAID_FIXED.flightTween then
+        pcall(function() RAID_FIXED.flightTween:Cancel() end)
+        RAID_FIXED.flightTween = nil
+    end
+
+    RAID_FIXED.flightToken += 1
+    local myToken = RAID_FIXED.flightToken
+    RAID_FIXED.flying = true
+
+    local distance = (hrp.Position - targetCFrame.Position).Magnitude
+    if distance <= RAID_FIXED.arrivalDistance then
+        hrp.CFrame = targetCFrame
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        RAID_FIXED.flying = false
+        return true
+    end
+
+    local duration = math.max(0.12, distance / spd)
+    local tween = TweenService_:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = targetCFrame})
+    RAID_FIXED.flightTween = tween
+    tween:Play()
+    local deadline = tick() + duration + (tween.__MHPortalRouted and 45 or 3)
+
+    while myToken == RAID_FIXED.flightToken and tick() < deadline do
+        if keepGoing and not keepGoing() then break end
+        if not hrp.Parent then break end
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        local st = tween.PlaybackState
+        if st == Enum.PlaybackState.Completed or st == Enum.PlaybackState.Cancelled then break end
+        RunService.Heartbeat:Wait()
+    end
+
+    local currentRoot = getPlayerRoot()
+    local reached = currentRoot ~= nil
+        and (tween.PlaybackState == Enum.PlaybackState.Completed
+            or (currentRoot.Position - targetCFrame.Position).Magnitude <= 12)
+    if tween.PlaybackState == Enum.PlaybackState.Playing then
+        pcall(function() tween:Cancel() end)
+    end
+
+    if myToken ~= RAID_FIXED.flightToken then return false end
+    if currentRoot and reached then
+        currentRoot.CFrame = targetCFrame
+        currentRoot.AssemblyLinearVelocity = Vector3.zero
+        currentRoot.AssemblyAngularVelocity = Vector3.zero
+    end
+    RAID_FIXED.flightTween = nil
+    RAID_FIXED.flying = false
+    return reached == true
+end
+
+-- ---------- Nút RaidSummon2 + remote ----------
+local function findRaidSummonDetector()
+    local map = workspace:FindFirstChild("Map")
+    if not map then return nil end
+    local directSummon
+    if World2 then
+        local circle = map:FindFirstChild("CircleIsland")
+        directSummon = circle and circle:FindFirstChild("RaidSummon2")
+    elseif World3 then
+        local boat = map:FindFirstChild("Boat Castle")
+        directSummon = boat and boat:FindFirstChild("RaidSummon2")
+    end
+    if directSummon then
+        local button = directSummon:FindFirstChild("Button")
+        local mainPart = button and button:FindFirstChild("Main")
+        local detector = mainPart and mainPart:FindFirstChildOfClass("ClickDetector")
+        if detector then return detector end
+        detector = directSummon:FindFirstChildWhichIsA("ClickDetector", true)
+        if detector then return detector end
+    end
+    if RAID_FIXED._detCache and RAID_FIXED._detCache.Parent then return RAID_FIXED._detCache end
+    if tick() - (RAID_FIXED._detScanAt or 0) < 3 then return nil end
+    RAID_FIXED._detScanAt = tick()
+    local scope = (World3 and map:FindFirstChild("Boat Castle")) or (World2 and map:FindFirstChild("CircleIsland")) or map
+    for _, obj in ipairs(scope:GetDescendants()) do
+        if obj:IsA("ClickDetector") then
+            local parent = obj.Parent
+            for _ = 1, 8 do
+                if not parent then break end
+                if parent.Name == "RaidSummon2" then
+                    RAID_FIXED._detCache = obj
+                    return obj
+                end
+                parent = parent.Parent
+            end
+        end
+    end
+    return nil
+end
+
+-- InvokeServer có timeout (tránh treo vĩnh viễn nếu server không trả lời).
+local function invokeRemote(remote, timeout, ...)
+    local args = table.pack(...)
+    local done, ok, res = false, false, nil
+    task.spawn(function()
+        ok, res = pcall(function() return remote:InvokeServer(table.unpack(args, 1, args.n)) end)
+        done = true
+    end)
+    local deadline = tick() + (timeout or 5)
+    while not done and tick() < deadline do task.wait(0.05) end
+    return done and ok, res
+end
+
+local function releaseRaidControl()
+    if not raidFarmEnabled() then
+        setRaidHold(nil)
+        setRaidNoclip(false)
+        restoreCharacterCollision()
+    end
+end
+
+local function prepareRaidRoom()
+    local commF = getCommF()
+    local target = getRaidRoomTarget()
+    if not commF or not target then return false, "Không xác định được phòng Raid" end
+    local hrp = getPlayerRoot()
+    if not hrp then return false, "Chưa có nhân vật" end
+
+    unequipRaidTools()
+    task.wait(0.1)
+    task.spawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(target.Position) end) end)
+
+    setRaidNoclip(true)
+    cancelFarmTween()
+    if currentRaidTween then pcall(function() currentRaidTween:Cancel() end); currentRaidTween = nil end
+
+    local detector = findRaidSummonDetector()
+    if detector and detector.Parent and detector.Parent:IsA("BasePart") then
+        target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
+    elseif World3 and (hrp.Position - target.Position).Magnitude > 600 then
+        setStatus("Sea 3: requestEntrance...")
+        invokeRemote(commF, 5, "requestEntrance", Vector3.new(-5075.50927734375, 314.5155029296875, -3150.0224609375))
+        task.wait(0.6)
+        detector = findRaidSummonDetector()
+        if detector and detector.Parent and detector.Parent:IsA("BasePart") then
+            target = CFrame.new(detector.Parent.Position + Vector3.new(0, 4, 0))
+        end
+    end
+
+    setStatus(World3 and "Sea 3: tới phòng Raid" or "Sea 2: tới phòng Raid")
+    if not raidFlyTo(target, flySpeed, function() return raidStartEnabled() or raidBuyEnabled() end) then
+        return false, "Bay tới phòng Raid bị gián đoạn"
+    end
+    setRaidHold(target)
+    invokeRemote(commF, 5, "SetSpawnPoint")
+    task.wait(0.35)
+    return true, "Reached the Raid room"
+end
+
+-- ---------- MUA CHIP ----------
+-- Trả về (ok, message). Chỉ mua khi: đang bật Auto Buy, chưa có chip, không ở trong Raid.
+local function buySelectedRaidChip()
+    if not (World2 or World3) then return false, "Raid chỉ hỗ trợ Sea 2/Sea 3" end
+    if RAID_FIXED.running or RAID_FIXED.starting then return false, "Raid hiện tại chưa kết thúc - chưa mua chip mới" end
+    if isInRaidMap() or isRaidActive() then return false, "Đang ở trong/đang có Raid - khóa mua chip" end
+    if hasSpecialMicrochip() then
+        RAID_FIXED.buyFailStreak = 0
+        return true, "Đã có Special Microchip"
+    end
+    if RAID_FIXED.buying then return false, "Đang mua chip..." end
+    if tick() < RAID_FIXED.nextBuyAt then return false, "Đang chờ cooldown mua chip" end
+
+    local commF = getCommF()
+    if not commF then return false, "Không tìm thấy Remotes.CommF_" end
+
+    RAID_FIXED.buying = true
+    RAID_FIXED.buyingAt = tick()
+    -- Cooldown tăng dần khi thất bại liên tiếp (tránh spam server khi hết Beli/Fragments).
+    local backoff = math.min(90, RAID_FIXED.buyCooldown * (2 ^ math.min(RAID_FIXED.buyFailStreak, 3)))
+    RAID_FIXED.nextBuyAt = tick() + backoff
+
+    local selected = selectedRaidChip or _G.SelectChip or "Flame"
+    local serverNames = RAID_CHIP_SERVER_NAMES[selected] or {selected}
+    local lastReply
+
+    local function stillAllowed()
+        return raidBuyEnabled() and not isInRaidMap() and not isRaidActive()
+    end
+
+    local function tryBuy()
+        for _, serverName in ipairs(serverNames) do
+            if not stillAllowed() then return false end
+            if hasSpecialMicrochip() then return true end
+            setStatus("Đang mua " .. tostring(selected) .. " Chip (" .. tostring(serverName) .. ")")
+            local okSel, reply = invokeRemote(commF, 6, "RaidsNpc", "Select", serverName)
+            raidLog("RaidsNpc Select", serverName, okSel, reply)
+            if reply ~= nil then lastReply = reply end
+            local deadline = tick() + 3
+            repeat task.wait(0.1) until hasSpecialMicrochip() or tick() >= deadline
+            if hasSpecialMicrochip() then return true end
+        end
+        return false
+    end
+
+    local okRun, gotChip = pcall(function()
+        if tryBuy() then return true end
+        -- Remote từ xa không được -> bay tới NPC rồi thử lại.
+        local target = getRaidRoomTarget()
+        local root = getPlayerRoot()
+        if target and root and (root.Position - target.Position).Magnitude > 150 and stillAllowed() then
+            setStatus("Bay tới NPC Raid để mua chip...")
+            task.spawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(target.Position) end) end)
+            if raidFlyTo(target, flySpeed, stillAllowed) then
+                setRaidHold(target)
+                task.wait(0.5)
+                local got = tryBuy()
+                if not raidFarmEnabled() then
+                    setRaidHold(nil)
+                    setRaidNoclip(false)
+                    restoreCharacterCollision()
+                end
+                return got
+            end
+        end
+        return false
+    end)
+
+    RAID_FIXED.buying = false
+    if okRun and gotChip then
+        RAID_FIXED.buyFailStreak = 0
+        RAID_FIXED.nextBuyAt = tick() + 1
+        setStatus("Special Microchip received")
+        return true, "Special Microchip received"
+    end
+    RAID_FIXED.buyFailStreak += 1
+    local msg = "Chưa nhận được chip (kiểm tra Beli/Fragments)"
+    if lastReply ~= nil then msg = msg .. " | Server: " .. tostring(lastReply) end
+    return false, msg
+end
+
+-- ---------- START RAID ----------
+local function clickRaidSummon()
+    if not (World2 or World3) then return false, "Không ở Sea 2/Sea 3" end
+    if isInRaidMap() then
+        setStatus("Đang trong map Raid - phải farm xong và rời map mới Start tiếp")
+        return false, RAID_FIXED.lastStatus
+    end
+    if RAID_FIXED.running then return false, "Raid hiện tại vẫn đang farm" end
+    if isRaidActive() then return true, "Raid đang chạy" end
+    if not hasSpecialMicrochip() then return false, "No Special Microchip" end
+    if not raidStartEnabled() then return false, "Auto Start Raid đang tắt" end
+    if RAID_FIXED.starting then return false, "Đang Start Raid..." end
+    if tick() < RAID_FIXED.nextStartAt then return false, "Đang chờ cooldown Start Raid" end
+
+    RAID_FIXED.starting = true
+    RAID_FIXED.startingAt = tick()
+    local backoff = math.min(60, RAID_FIXED.startCooldown * (2 ^ math.min(RAID_FIXED.startFailStreak, 3)))
+    RAID_FIXED.nextStartAt = tick() + backoff
+    local mySession = RAID_FIXED.session
+    local function sessionOk() return mySession == RAID_FIXED.session end
+
+    local function doStart()
+        if isInRaidMap() then return false, "Đã ở trong map Raid - không Start lượt mới" end
+        local roomOk, roomMsg = prepareRaidRoom()
+        if not roomOk then return false, roomMsg end
+        if isInRaidMap() then return false, "Nhân vật đã vào map Raid - hủy Start" end
+
+        local detector
+        local detectorDeadline = tick() + RAID_FIXED.detectorWaitTimeout
+        repeat
+            if not sessionOk() then return false, "Nhân vật đã hồi sinh/hủy phiên" end
+            if isInRaidMap() then return false, "Đã vào map Raid" end
+            detector = findRaidSummonDetector()
+            if detector or isRaidActive() or not raidStartEnabled() then break end
+            task.wait(0.5)
+        until tick() >= detectorDeadline
+
+        if isRaidActive() then return true, "Raid đang chạy" end
+        if not raidStartEnabled() then return false, "Đã tắt Start Raid" end
+        if not detector then return false, "Không tìm thấy RaidSummon2 (map chưa tải - đứng gần phòng Raid)" end
+        if typeof(fireclickdetector) ~= "function" and not (okVIM and VirtualInputManager) then
+            return false, "Executor không hỗ trợ fireclickdetector/VirtualInputManager"
+        end
+
+        local buttonPart = detector.Parent
+        if buttonPart and buttonPart:IsA("BasePart") then
+            local root = getPlayerRoot()
+            if root and (root.Position - buttonPart.Position).Magnitude > 10 then
+                local nearCF = CFrame.new(buttonPart.Position + Vector3.new(0, 4, 0))
+                if raidFlyTo(nearCF, flySpeed, raidStartEnabled) then setRaidHold(nearCF) end
+            end
+        end
+
+        unequipRaidTools()
+        task.wait(0.15)
+        RAID_FIXED.completed = false
+
+        for attempt = 1, RAID_FIXED.clickRetries do
+            if not sessionOk() or not raidStartEnabled() then return false, "Đã hủy Start" end
+            if isInRaidMap() then return false, "Đã vào map Raid" end
+            if isRaidActive() then return true, "Raid đang chạy" end
+            detector = findRaidSummonDetector() or detector
+            setStatus("Start Raid lần " .. tostring(attempt))
+
+            local ok, err = pcall(function()
+                unequipRaidTools()
+                task.wait(0.08)
+                -- Mỗi lần thử chỉ dùng MỘT phương thức click, tránh click kép.
+                if typeof(fireclickdetector) == "function" then
+                    fireclickdetector(detector)
+                else
+                    local cam = workspace.CurrentCamera
+                    local part = detector.Parent
+                    if not (cam and part and part:IsA("BasePart")) then error("Không có phương thức click RaidSummon2") end
+                    cam.CFrame = CFrame.lookAt(cam.CFrame.Position, part.Position)
+                    local v, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        VirtualInputManager:SendMouseButtonEvent(v.X, v.Y, 0, true, game, 0)
+                        task.wait(0.05)
+                        VirtualInputManager:SendMouseButtonEvent(v.X, v.Y, 0, false, game, 0)
+                    end
+                end
+            end)
+
+            if not ok then
+                raidLog("click lỗi:", err)
+            else
+                -- Xác nhận: Raid xuất hiện, hoặc chip đã bị tiêu (server nhận) -> chờ lâu hơn.
+                local verifyDeadline = tick() + 3
+                local chipUsed = false
+                while tick() < verifyDeadline do
+                    if not sessionOk() then return false, "Phiên Raid đã bị hủy" end
+                    if isRaidActive() then
+                        setStatus("Raid started")
+                        return true, "Raid started"
+                    end
+                    if not chipUsed and not hasSpecialMicrochip() then
+                        chipUsed = true
+                        verifyDeadline = tick() + 30
+                        setStatus("Server đã nhận chip - chờ Raid xuất hiện...")
+                    end
+                    task.wait(0.2)
+                end
+                if chipUsed then break end -- không click lại khi chip đã tiêu
+            end
+            if attempt < RAID_FIXED.clickRetries then task.wait(0.35) end
+        end
+
+        setRaidHold(nil)
+        setRaidNoclip(false)
+        restoreCharacterCollision()
+        return false, "Đã click nhưng server chưa tạo Raid"
+    end
+
+    local okCall, ok, msg = pcall(doStart)
+    RAID_FIXED.starting = false
+    if not okCall then
+        msg = "Lỗi Start Raid: " .. tostring(ok)
+        ok = false
+        raidLog(msg)
+    end
+    if ok then
+        RAID_FIXED.startFailStreak = 0
+        setRaidHold(nil)
+        cancelRaidFlight()
+    else
+        RAID_FIXED.startFailStreak += 1
+    end
+    releaseRaidControl()
+    return ok, msg
+end
+
+-- ---------- Quái Raid ----------
+local function enemyAlive(enemy)
+    if not enemy or not enemy.Parent then return false end
+    local hum = enemy:FindFirstChildOfClass("Humanoid")
+    return hum ~= nil and hum.Health > 0
+end
+
+local function getHighestRaidIsland()
+    local best
+    for _, it in ipairs(getRealIslands()) do
+        if not best or it.index > best.index then best = it end
+    end
+    if best then return best.index, CFrame.new(best.pos) end
+    return nil, nil
+end
+
+-- Chọn quái gần nhất thuộc đảo `islandIdx` (nil = mọi đảo Raid). Có fallback khi chưa neo được đảo.
+local function getRaidEnemy(islandIdx)
+    local enemiesFolder = workspace:FindFirstChild("Enemies")
+    local hrp = getPlayerRoot()
+    if not enemiesFolder or not hrp then return nil end
+
+    local anchors, radius = {}, 900
+    if islandIdx then
+        local p = getIslandPos(islandIdx)
+        if p then anchors[1] = p end
+    else
+        for _, it in ipairs(getRealIslands()) do anchors[#anchors + 1] = it.pos end
+    end
+
+    local lobbyCF = getRaidRoomTarget()
+    local nearLobby = lobbyCF ~= nil and (lobbyCF.Position - hrp.Position).Magnitude < 900
+    local timer = getRaidTimer()
+    local timerOn = timer ~= nil and timer.Visible == true
+    local best, bestDist = nil, math.huge
+    local bestAny, bestAnyDist = nil, math.huge
+
+    for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+        local eh = enemy:FindFirstChild("HumanoidRootPart")
+        local hum = enemy:FindFirstChildOfClass("Humanoid")
+        if eh and hum and hum.Health > 0 then
+            local d = (eh.Position - hrp.Position).Magnitude
+            if d < bestAnyDist then bestAnyDist, bestAny = d, enemy end
+            local inArea = false
+            if #anchors == 0 then
+                inArea = (timerOn or not nearLobby) and d <= 1200
+            else
+                for _, pos in ipairs(anchors) do
+                    if (eh.Position - pos).Magnitude <= radius then inArea = true break end
+                end
+                if not inArea and d <= 250 then inArea = true end
+            end
+            if inArea and d < bestDist then bestDist, best = d, enemy end
+        end
+    end
+
+    if best then return best end
+    if (timerOn or RAID_FIXED.running or RAID_FIXED.entered) and bestAny and bestAnyDist <= 2000 then
+        if nearLobby and bestAnyDist > 80 then return nil end
+        return bestAny
+    end
+    return nil
+end
+
+-- ---------- Khóa vị trí trên đầu quái ----------
+function stopRaidPositionLock()
+    if RAID_FIXED.lockConnection then
+        pcall(function() RAID_FIXED.lockConnection:Disconnect() end)
+        RAID_FIXED.lockConnection = nil
+    end
+    RAID_FIXED.lockEnemy = nil
+    local hrp = getPlayerRoot()
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end
+end
+
+local function startRaidPositionLock(enemy)
+    RAID_FIXED.lockEnemy = enemy
+    setRaidHold(nil)
+    if RAID_FIXED.lockConnection then return end
+    RAID_FIXED.lockConnection = RunService.Heartbeat:Connect(function()
+        local locked = RAID_FIXED.lockEnemy
+        if not raidFarmEnabled() or not locked or not locked.Parent then return end
+        local eh = locked:FindFirstChild("HumanoidRootPart")
+        local ehum = locked:FindFirstChildOfClass("Humanoid")
+        if not eh or not ehum or ehum.Health <= 0 then return end
+        local hrp = getPlayerRoot()
+        if not hrp then return end
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then hum.AutoRotate = false end
+        local head = locked:FindFirstChild("Head")
+        local pos = (head and head.Position or eh.Position) + Vector3.new(0, math.clamp(RAID_FIXED.height(), 4, 40), 0)
+        local _, yaw = eh.CFrame:ToOrientation()
+        local newCF = CFrame.new(pos) * CFrame.fromOrientation(0, yaw, 0)
+        if newCF.Position ~= newCF.Position then return end -- NaN guard
+        hrp.CFrame = newCF
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+-- ---------- KILL AURA ----------
+-- Gom quái theo nhịp về một điểm dưới chân; Fast Attack lo sát thương
+-- (getAliveAttackTargets dùng killAuraRadius/killAuraMaxTargets khi killAuraActive = true).
+function RAID_FIXED.stopAura()
+    RAID_FIXED.killAuraActive = false
+    RAID_FIXED.auraHoldCF = nil
+    if RAID_FIXED.auraConnection then
+        pcall(function() RAID_FIXED.auraConnection:Disconnect() end)
+        RAID_FIXED.auraConnection = nil
+    end
+end
+
+function RAID_FIXED.startAura()
+    RAID_FIXED.killAuraActive = true
+    if RAID_FIXED.auraConnection then return end
+    local nextPulse = 0
+    RAID_FIXED.auraConnection = RunService.Heartbeat:Connect(function()
+        if not RAID_FIXED.killAuraActive then return end
+        local now = tick()
+        if now < nextPulse then return end
+        nextPulse = now + BRING_SCAN_INTERVAL
+
+        local hold = RAID_FIXED.auraHoldCF
+        local islPos = getIslandPos(RAID_FIXED.auraIsland)
+        if not hold or not islPos then return end
+
+        local gather = Vector3.new(hold.Position.X, RAID_FIXED.auraGroundY, hold.Position.Z)
+        bringMobsStable(gather, 650, BRING_MAX_TARGETS, function(mob, mobRoot)
+            return mob ~= targetEnemy and (mobRoot.Position - islPos).Magnitude <= 650
+        end)
+    end)
+end
+
+function RAID_FIXED.scan()
+    local hrp = getPlayerRoot()
+    if not hrp then return false, "chưa có nhân vật" end
+    if not isRaidActive() then return false, "Raid chưa chạy" end
+    local inMap, dist = isInRaidMap()
+    if inMap then return true, string.format("đứng cách đảo Raid %d studs", math.floor(dist)) end
+    return false, "chưa thấy đảo / quái Raid"
+end
+
+-- ---------- FARM RAID ----------
+local function farmRaidIslands()
+    if not (World2 or World3) or not raidFarmEnabled() then return false end
+    if not playerInsideRaid() then return false end -- chưa bị đưa vào map thì không bay
+    if not detectRaidEntry() and getRaidEnemy(nil) == nil then return false end
+    unequipRaidTools()
+
+    local mySession = RAID_FIXED.session
+    local inactiveSince
+    local function alive()
+        if mySession ~= RAID_FIXED.session or not raidFarmEnabled() then return false end
+        if detectRaidEntry() then inactiveSince = nil return true end
+        inactiveSince = inactiveSince or tick()
+        return (tick() - inactiveSince) < 6 -- chịu được nhấp nháy Timer/streaming ngắn
+    end
+
+    RAID_FIXED.running = true
+    RAID_FIXED.entered = true
+    RAID_FIXED.activeSince = RAID_FIXED.activeSince or tick()
+    setRaidNoclip(true)
+    stopRaidPositionLock()
+    setRaidHold(nil)
+    pcall(function()
+        if sethiddenproperty then sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge) end
+    end)
+
+    local raidHumanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    local oldAutoRotate = raidHumanoid and raidHumanoid.AutoRotate
+    if raidHumanoid then raidHumanoid.AutoRotate = false end
+
+    local lastEquip, heldIsland, curIsland = 0, 0, 0
+    local clearedSince
+    local lastProgressAt = tick()
+    local lastGlobalScan, cachedGlobal = 0, nil
+
+    local function globalEnemy()
+        local now = tick()
+        if now - lastGlobalScan >= 0.8 then
+            lastGlobalScan = now
+            cachedGlobal = getRaidEnemy(nil)
+        end
+        if not enemyAlive(cachedGlobal) then cachedGlobal = nil end
+        return cachedGlobal
+    end
+    local function lowestIsland()
+        local best
+        for _, it in ipairs(getRealIslands()) do if not best or it.index < best then best = it.index end end
+        return best
+    end
+    local function nextIsland(from)
+        local best
+        for _, it in ipairs(getRealIslands()) do
+            if it.index > from and (not best or it.index < best) then best = it.index end
+        end
+        return best
+    end
+    local function nearestIslandToPlayer()
+        local root = getPlayerRoot()
+        if not root then return nil, math.huge end
+        local bi, bd = nil, math.huge
+        for _, it in ipairs(getRealIslands()) do
+            local d = (it.pos - root.Position).Magnitude
+            if d < bd then bi, bd = it.index, d end
+        end
+        return bi, bd
+    end
+
+    while alive() do
+        if tick() - lastEquip >= 0.6 then
+            lastEquip = tick()
+            pcall(equipSelectedWeapon)
+        end
+
+        -- Xác định đảo hiện tại: ưu tiên đảo gần người chơi, nếu không thì đảo thấp nhất còn tồn tại.
+        if curIsland == 0 or not getIslandPos(curIsland) then
+            curIsland = nextIsland(curIsland) or lowestIsland() or 0
+            clearedSince, heldIsland = nil, 0
+        end
+        do
+            local pi, pd = nearestIslandToPlayer()
+            if pi and pd <= 1100 and pi ~= curIsland then
+                curIsland = pi
+                clearedSince, heldIsland = nil, 0
+                lastProgressAt = tick()
+                RAID_FIXED.currentIsland = curIsland
+                setStatus("Định vị nhân vật tại đảo Raid " .. tostring(curIsland))
+            end
+        end
+        RAID_FIXED.currentIsland = curIsland
+
+        local enemy = curIsland > 0 and getRaidEnemy(curIsland) or nil
+        if enemy and not enemyAlive(enemy) then enemy = nil end
+        enemy = enemy or globalEnemy()
+
+        if enemy and enemy:FindFirstChild("HumanoidRootPart") and enemyAlive(enemy) then
+            lastProgressAt = tick()
+            clearedSince = nil
+            targetEnemy = enemy
+            local eh = enemy.HumanoidRootPart
+            local hrp = getPlayerRoot()
+            local auraOn = (_G.RaidKillAura ~= false) and curIsland >= (tonumber(_G.RaidKillAuraIsland) or 4)
+            if not auraOn and RAID_FIXED.killAuraActive then RAID_FIXED.stopAura() end
+
+            -- Đảo thường: gom quái về chỗ quái mục tiêu.
+            if hrp and not auraOn then
+                local islPos = getIslandPos(curIsland)
+                bringMobsStable(eh.Position, 650, BRING_MAX_TARGETS, function(other, mobRoot)
+                    return other ~= enemy and (not islPos or (mobRoot.Position - islPos).Magnitude <= 650)
+                end)
+            end
+
+            if auraOn and hrp then
+                stopRaidPositionLock()
+                local desired = CFrame.new(eh.Position + Vector3.new(0, RAID_FIXED.height(), 0))
+                local moved = RAID_FIXED.auraHoldCF
+                    and (RAID_FIXED.auraHoldCF.Position - desired.Position).Magnitude > 80
+                -- Neo lại khi đổi đảo, chưa có neo, hoặc cụm quái đã dời quá xa neo cũ.
+                if RAID_FIXED.auraIsland ~= curIsland or not RAID_FIXED.auraHoldCF or moved then
+                    RAID_FIXED.stopAura()
+                    RAID_FIXED.auraIsland = curIsland
+                    RAID_FIXED.auraGroundY = eh.Position.Y
+                    RAID_FIXED.auraHoldCF = desired
+                end
+                local hold = RAID_FIXED.auraHoldCF
+                if (hrp.Position - hold.Position).Magnitude > 12 then
+                    setStatus("Kill Aura: bay tới cụm quái đảo " .. tostring(curIsland))
+                    if raidFlyTo(hold, flySpeed, alive) then setRaidHold(hold) end
+                else
+                    if RAID_FIXED.holdCF ~= hold then setRaidHold(hold) end
+                    RAID_FIXED.startAura()
+                    setStatus("Kill Aura đảo " .. tostring(curIsland) .. " - đang gom & diệt quái")
+                end
+            elseif hrp then
+                RAID_FIXED.stopAura()
+                local head = enemy:FindFirstChild("Head")
+                local targetPos = (head and head.Position or eh.Position) + Vector3.new(0, RAID_FIXED.height(), 0)
+                if (hrp.Position - targetPos).Magnitude > 55 then
+                    stopRaidPositionLock()
+                    setStatus("Bay tới quái Raid (đảo " .. tostring(curIsland) .. ")")
+                    pcall(function() LocalPlayer:RequestStreamAroundAsync(eh.Position) end)
+                    raidFlyTo(CFrame.new(targetPos), flySpeed, function() return alive() and enemyAlive(enemy) end)
+                else
+                    setStatus("Đang diệt quái Raid (đảo " .. tostring(curIsland) .. ")")
+                    startRaidPositionLock(enemy)
+                end
+            end
+        else
+            -- Hết quái ở đảo hiện tại.
+            targetEnemy = nil
+            RAID_FIXED.stopAura()
+            stopRaidPositionLock()
+            clearedSince = clearedSince or tick()
+
+            local nxt = (tick() - clearedSince >= 1.5) and nextIsland(curIsland) or nil
+
+            -- Đảo cuối đã sạch đủ lâu -> Raid hoàn thành. Raid tự đưa ra ngoài; không tự reset ở đây.
+            if not nxt and tick() - clearedSince > 20 and curIsland >= (tonumber(RAID_FIXED.finalIsland) or 5) then
+                RAID_FIXED.completed = true
+                RAID_FIXED.awaitingExit = true
+                RAID_FIXED.exitDeadline = tick() + 40
+                setStatus("🏁 Raid hoàn thành -> chờ rời map trước lượt mới")
+                raidLog("Raid completed")
+                break
+            end
+
+            if nxt then
+                curIsland = nxt
+                lastProgressAt = tick()
+                heldIsland, clearedSince = 0, nil
+                setStatus("Chuyển sang đảo Raid " .. tostring(curIsland))
+            elseif tick() - lastProgressAt > 18 then
+                lastProgressAt = tick()
+                local highest = getHighestRaidIsland()
+                if highest and highest > curIsland then
+                    curIsland = highest
+                    heldIsland, clearedSince = 0, nil
+                    setStatus("Tự đồng bộ lại Raid -> đảo " .. tostring(curIsland))
+                else
+                    local any = globalEnemy()
+                    if any then
+                        targetEnemy = any
+                        setStatus("Tìm thấy quái ngoài đảo hiện tại -> farm")
+                    else
+                        local p = getIslandPos(curIsland)
+                        if p then pcall(function() LocalPlayer:RequestStreamAroundAsync(p) end) end
+                        setStatus("Đang quét lại quái Raid (đảo #" .. tostring(curIsland) .. ")")
+                    end
+                end
+            end
+
+            local p = curIsland > 0 and getIslandPos(curIsland) or nil
+            if p then
+                local dest = CFrame.new(p + Vector3.new(0, RAID_FIXED.height(), 0))
+                if heldIsland ~= curIsland then
+                    pcall(function() LocalPlayer:RequestStreamAroundAsync(p) end)
+                    if raidFlyTo(dest, flySpeed, alive) then
+                        heldIsland = curIsland
+                        setRaidHold(dest)
+                    end
+                else
+                    setStatus("Chờ quái đảo Raid " .. tostring(curIsland))
+                end
+            else
+                setStatus("Đang chờ đảo Raid xuất hiện")
+            end
+            task.wait(0.22)
+        end
+        task.wait(0.08)
+    end
+
+    RAID_FIXED.stopAura()
+    stopRaidPositionLock()
+    setRaidHold(nil)
+    targetEnemy = nil
+
+    raidHumanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if raidHumanoid and oldAutoRotate ~= nil then raidHumanoid.AutoRotate = oldAutoRotate end
+
+    if mySession == RAID_FIXED.session then
+        setRaidNoclip(false)
+        restoreCharacterCollision()
+        RAID_FIXED.currentIsland = 0
+        RAID_FIXED.running = false
+        setStatus(isRaidActive() and "Đang chờ Raid kết thúc" or "Raid kết thúc")
+    end
+    return true
+end
+
+-- =========================================================
+-- ĐIỀU PHỐI RAID (một vòng duy nhất)
+-- IDLE -> BUY -> CHIP_READY -> START -> WAIT_RAID -> FARMING -> WAIT_EXIT -> COOLDOWN -> ...
+-- =========================================================
+local function setRaidCoordinatorState(state, message)
+    RAID_FIXED.coordinatorState = state
+    setStatus(message)
+end
+
+local function launchRaidAction(kind, actionFn)
+    if RAID_FIXED.actionBusy then return false end
+    RAID_FIXED.actionBusy = true
+    RAID_FIXED.actionKind = kind
+    local launchSession = RAID_FIXED.session
+    setRaidCoordinatorState(string.upper(kind), kind == "buy" and "Đang xử lý mua chip..." or "Đang chuẩn bị Start Raid...")
+
+    _G.MHSpawn(function()
+        local okCall, result, message = pcall(actionFn)
+        RAID_FIXED.actionBusy = false
+        RAID_FIXED.actionKind = nil
+        if launchSession ~= RAID_FIXED.session then return end -- phiên đã bị hủy, bỏ kết quả cũ
+
+        if not okCall then
+            setRaidCoordinatorState("RECOVER", "Lỗi " .. tostring(kind) .. ": " .. tostring(result))
+            RAID_FIXED._nextActionAt = tick() + 4
+        elseif result then
+            if kind == "buy" then
+                setRaidCoordinatorState("CHIP_READY", message or "Đã xác nhận có Special Microchip")
+            else
+                setRaidCoordinatorState("WAIT_RAID", message or "Đã gửi Start Raid, đang chờ server xác nhận")
+                RAID_FIXED._startVerifyUntil = tick() + 35
+            end
+        else
+            setRaidCoordinatorState("RECOVER", message or (kind .. " chưa thành công"))
+            RAID_FIXED._nextActionAt = tick() + 5
+        end
+    end)
+    return true
+end
+
+local function startRaidFarmWorker()
+    if RAID_FIXED.farmWorkerActive or RAID_FIXED.running then return false end
+    if tick() < (RAID_FIXED.nextFarmAt or 0) then return false end
+    RAID_FIXED.farmWorkerActive = true -- khóa trước khi spawn để không tạo worker trùng
+    RAID_FIXED.nextFarmAt = tick() + 1
+    _G.MHSpawn(function()
+        local okCall, result = pcall(farmRaidIslands)
+        RAID_FIXED.farmWorkerActive = false
+        if not okCall then
+            RAID_FIXED.running = false
+            RAID_FIXED.nextFarmAt = tick() + 3
+            setRaidCoordinatorState("RECOVER", "Raid farm gặp lỗi: " .. tostring(result))
+            return
+        end
+        if result and RAID_FIXED.completed then
+            RAID_FIXED.awaitingExit = true
+            setRaidCoordinatorState("WAIT_EXIT", "Raid hoàn thành; đang chờ rời khỏi map Raid")
+        elseif raidFarmEnabled() and (isRaidActive() or isInRaidMap()) then
+            RAID_FIXED.nextFarmAt = tick() + 2
+            setRaidCoordinatorState("RECOVER", "Farm worker kết thúc sớm; đồng bộ lại trạng thái Raid")
+        end
+    end)
+    return true
+end
+
+_G.MHSpawn(function()
+    while task.wait(0.4) do
+        pcall(function()
+            local buyOn, startOn, farmOn = raidBuyEnabled(), raidStartEnabled(), raidFarmEnabled()
+            local enabled = buyOn or startOn or farmOn
+
+            -- Giải phóng tác vụ bị kẹt.
+            if RAID_FIXED.starting and tick() - (RAID_FIXED.startingAt or tick()) > 75 then
+                RAID_FIXED.session += 1
+                RAID_FIXED.starting = false
+                RAID_FIXED.actionBusy = false
+                RAID_FIXED.actionKind = nil
+                setRaidHold(nil)
+                cancelRaidFlight()
+                RAID_FIXED._nextActionAt = tick() + 5
+                setRaidCoordinatorState("RECOVER", "Start Raid quá thời hạn; đã hủy và chờ thử lại")
+            end
+            if RAID_FIXED.buying and tick() - (RAID_FIXED.buyingAt or tick()) > 75 then
+                RAID_FIXED.session += 1
+                RAID_FIXED.buying = false
+                RAID_FIXED.actionBusy = false
+                RAID_FIXED.actionKind = nil
+                cancelRaidFlight()
+                RAID_FIXED._nextActionAt = tick() + 5
+                setRaidCoordinatorState("RECOVER", "Mua chip quá thời hạn; đang khôi phục trạng thái")
+            end
+
+            -- Tắt hết tính năng: dọn sạch.
+            if not enabled then
+                if RAID_FIXED.running or RAID_FIXED.farmWorkerActive or RAID_FIXED.starting or RAID_FIXED.buying
+                    or RAID_FIXED.holdCF or RAID_FIXED.noclipEnabled or RAID_FIXED.flying then
+                    RAID_FIXED.session += 1
+                    RAID_FIXED.stopAura()
+                    stopRaidPositionLock()
+                    setRaidHold(nil)
+                    cancelRaidFlight()
+                    setRaidNoclip(false)
+                    restoreCharacterCollision()
+                    RAID_FIXED.running = false
+                    RAID_FIXED.entered = false
+                    RAID_FIXED.actionBusy = false
+                    RAID_FIXED.awaitingExit = RAID_FIXED.awaitingExit or RAID_FIXED.completed
+                end
+                setRaidCoordinatorState("IDLE", "Raid automation đang tắt")
+                return
+            end
+
+            if not (World2 or World3) then
+                setRaidCoordinatorState("UNAVAILABLE", "Raid chỉ hỗ trợ Sea 2 / Sea 3")
+                return
+            end
+
+            local raidDetected, reason = detectRaidEntry()
+            local inRaidMap = isInRaidMap()
+            local raidActive = isRaidActive()
+
+            -- Raid vừa xong: tuyệt đối không mua/start lại khi còn trong map.
+            if RAID_FIXED.awaitingExit or (RAID_FIXED.completed and inRaidMap) then
+                if inRaidMap or raidActive then
+                    RAID_FIXED.awaitingExit = true
+                    setRaidCoordinatorState("WAIT_EXIT", "Raid đã xong; chờ rời map Raid mới mở lượt tiếp theo")
+                    -- Nếu game không tự đưa ra ngoài sau 40s thì mới reset nhân vật (tắt bằng _G.RaidResetAfter=false).
+                    if RAID_FIXED.exitDeadline and tick() > RAID_FIXED.exitDeadline then
+                        RAID_FIXED.exitDeadline = nil
+                        if _G.RaidResetAfter ~= false then
+                            pcall(function()
+                                local hm = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                                if hm then hm.Health = 0 end
+                            end)
+                        end
+                    end
+                    return
+                end
+                RAID_FIXED.awaitingExit = false
+                RAID_FIXED.exitDeadline = nil
+                RAID_FIXED.completed = false
+                RAID_FIXED.wasActive = false
+                RAID_FIXED.entered = false
+                RAID_FIXED.activeSince = nil
+                RAID_FIXED.currentIsland = 0
+                RAID_FIXED.buyFailStreak, RAID_FIXED.startFailStreak = 0, 0
+                RAID_FIXED._nextActionAt = tick() + 2
+                setRaidCoordinatorState("COOLDOWN", "Đã rời map Raid; chuẩn bị chu kỳ mới")
+                return
+            end
+
+            -- Đang ở trong Raid: chỉ farm, không mua chip, không click Start.
+            if raidDetected or raidActive or inRaidMap then
+                RAID_FIXED.wasActive = true
+                RAID_FIXED._startVerifyUntil = nil
+                RAID_FIXED.activeSince = RAID_FIXED.activeSince or tick()
+
+                if farmOn and not RAID_FIXED.running and not RAID_FIXED.farmWorkerActive and not playerInsideRaid() then
+                    setRaidCoordinatorState("WAIT_RAID", "Raid đã bắt đầu; đứng chờ được chuyển vào map Raid")
+                elseif farmOn then
+                    RAID_FIXED.entered = true
+                    if not RAID_FIXED.farmWorkerActive and not RAID_FIXED.running then
+                        setRaidCoordinatorState("FARMING", "Đã vào khu Raid (" .. tostring(reason or RAID_FIXED.activeReason or "đã xác nhận") .. "); khởi chạy farm")
+                        startRaidFarmWorker()
+                    elseif RAID_FIXED.running then
+                        setRaidCoordinatorState("FARMING", RAID_FIXED.lastStatus or "Đang farm các đảo Raid")
+                    end
+                else
+                    setRaidCoordinatorState("ACTIVE", "Raid đang chạy; bật Auto Raid để tự farm")
+                end
+                return
+            end
+
+            -- Vừa rời Raid mà không qua worker: mở lại chu kỳ.
+            if RAID_FIXED.wasActive then
+                RAID_FIXED.wasActive = false
+                RAID_FIXED.entered = false
+                RAID_FIXED.activeSince = nil
+                RAID_FIXED.currentIsland = 0
+                RAID_FIXED._nextActionAt = tick() + 2
+            end
+
+            if RAID_FIXED.actionBusy then
+                setRaidCoordinatorState(string.upper(RAID_FIXED.actionKind or "BUSY"), RAID_FIXED.lastStatus)
+                return
+            end
+
+            -- Sau khi Start: chờ server phản hồi, không click/mua lại trong lúc đó.
+            if RAID_FIXED._startVerifyUntil then
+                if raidActive or inRaidMap then
+                    RAID_FIXED._startVerifyUntil = nil
+                elseif tick() <= RAID_FIXED._startVerifyUntil then
+                    setRaidCoordinatorState("WAIT_RAID", "Đã gửi yêu cầu Start; đang chờ server mở Raid")
+                    return
+                else
+                    RAID_FIXED._startVerifyUntil = nil
+                    RAID_FIXED._nextActionAt = tick() + 5
+                    setRaidCoordinatorState("RECOVER", "Server chưa xác nhận Raid; kiểm tra chip và RaidSummon2")
+                    return
+                end
+            end
+
+            if tick() < (RAID_FIXED._nextActionAt or 0) then
+                setRaidCoordinatorState("COOLDOWN", RAID_FIXED.lastStatus or "Đang chờ cooldown")
+                return
+            end
+
+            -- Quyết định hành động: có chip -> Start (nếu bật); chưa có chip -> Buy (nếu bật).
+            if hasSpecialMicrochip() then
+                if startOn then
+                    launchRaidAction("start", clickRaidSummon)
+                elseif buyOn then
+                    setRaidCoordinatorState("CHIP_READY", "Đã có chip; chờ bật Auto Start Raid")
+                else
+                    setRaidCoordinatorState("CHIP_READY", "Đã có Special Microchip")
+                end
+            elseif buyOn then
+                launchRaidAction("buy", buySelectedRaidChip)
+            elseif startOn then
+                setRaidCoordinatorState("WAIT_CHIP", "Chưa có Special Microchip; hãy bật Auto Buy Chip")
+            elseif farmOn then
+                setRaidCoordinatorState("ARMED", "Auto Raid đã bật; đang chờ bạn vào khu Raid để tự farm")
+            else
+                setRaidCoordinatorState("IDLE", "Đang chờ bật Auto Buy Chip hoặc Auto Start Raid")
+            end
+        end)
+    end
+end)
+
+end
+
+-- AUTO LAW RAID (Sea 2)
+;(function()
+    local LAW = {status = "Disabled", lastBuy = 0, lastClick = 0, hover = nil, goal = nil}
+    _G.MHLaw = LAW
+
+    local function findOrder()
+        local ef = workspace:FindFirstChild("Enemies")
+        if not ef then return nil end
+        for _, m in ipairs(ef:GetChildren()) do
+            if string.lower(m.Name) == "order" then
+                local hum = m:FindFirstChildOfClass("Humanoid")
+                local hrp = m:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and hum.Health > 0 then return m end
+            end
+        end
+        return nil
+    end
+
+    local function hasChip()
+        for _, c in ipairs({LocalPlayer.Backpack, LocalPlayer.Character}) do
+            if c and (c:FindFirstChild("Microchip") or c:FindFirstChild("Special Microchip")) then return true end
+        end
+        return false
+    end
+
+    local function findLawButton()
+        local map = workspace:FindFirstChild("Map")
+        local circle = map and map:FindFirstChild("CircleIsland")
+        local summon = circle and circle:FindFirstChild("RaidSummon")
+        return summon and summon:FindFirstChildWhichIsA("ClickDetector", true)
+    end
+
+    RunService.Heartbeat:Connect(function(dt)
+        if not _G.AutoLawRaid then return end
+        local hrp = getPlayerRoot()
+        if not hrp then return end
+        local goal
+        local m = LAW.hover
+        if m and m.Parent then
+            local mh = m:FindFirstChild("HumanoidRootPart")
+            if mh then goal = mh.Position + Vector3.new(0, RAID_FIXED.height(), 0) end
+        end
+        goal = goal or LAW.goal
+        if not goal then return end
+        local cur = hrp.Position
+        local delta = goal - cur
+        local dist = delta.Magnitude
+        local newPos = dist <= 1.5 and goal or (cur + delta.Unit * math.min(dist, flySpeed * math.min(dt, 0.05)))
+        hrp.CFrame = (hrp.CFrame - hrp.CFrame.Position) + newPos
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+
+    _G.MHSpawn(function()
+        while task.wait(0.25) do
+            if _G.AutoLawRaid and World2 then
+                pcall(function()
+                    local hrp = getPlayerRoot()
+                    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+                    if not hrp or not hum or hum.Health <= 0 then LAW.hover = nil; LAW.goal = nil return end
+                    cancelFarmTween()
+                    pcall(equipSelectedWeapon)
+
+                    local boss = findOrder()
+                    if boss then
+                        LAW.hover = boss; LAW.goal = nil
+                        targetEnemy = boss
+                        LAW.status = "Fighting Order (Law)"
+                        return
+                    end
+                    LAW.hover = nil
+                    targetEnemy = nil
+
+                    local det = findLawButton()
+                    if not det then
+                        local pos = Vector3.new(-5400, 315, -2700)
+                        _G.MHSpawn(function() pcall(function() LocalPlayer:RequestStreamAroundAsync(pos) end) end)
+                        LAW.goal = pos
+                        LAW.status = "Flying to Circle Island..."
+                        return
+                    end
+                    local btn = det.Parent
+                    local bpos = btn:IsA("BasePart") and btn.Position or (btn:FindFirstChildWhichIsA("BasePart", true) or hrp).Position
+                    LAW.goal = bpos + Vector3.new(0, 4, 0)
+
+                    if not hasChip() and tick() - LAW.lastBuy > 12 then
+                        LAW.lastBuy = tick()
+                        local commF = getCommF()
+                        if commF then
+                            LAW.status = "Buying Microchip..."
+                            pcall(function() commF:InvokeServer("BlackbeardReward", "Microchip", "2") end)
+                        end
+                    end
+
+                    if (hrp.Position - bpos).Magnitude <= 20 then
+                        if tick() - LAW.lastClick > 3 then
+                            LAW.lastClick = tick()
+                            LAW.status = "Summoning Order..."
+                            if fireclickdetector then pcall(function() fireclickdetector(det) end) end
+                        end
+                    else
+                        LAW.status = "Flying to Law summon button..."
+                    end
+                end)
+            else
+                LAW.hover = nil; LAW.goal = nil
+                LAW.status = "Disabled"
+            end
+        end
+    end)
+end)()
+
+-- =========================================================
+-- FAST ATTACK
+-- =========================================================
+local RegisterAttack, RegisterHit, THit
+FA.crra = 0
+
+local function resolveCombatRemotes(force)
+    if not force and tick() - FA.crra < 2 then return end
+    FA.crra = tick()
+    RegisterAttack, RegisterHit, THit = nil, nil, nil
+    pcall(function()
+        local modules = ReplicatedStorage:FindFirstChild("Modules")
+        local net = modules and modules:FindFirstChild("Net")
+        if not net then return end
+        local function find(name)
+            return net:FindFirstChild(name) or net:FindFirstChild(name, true)
+        end
+        RegisterAttack = find("RE/RegisterAttack")
+        RegisterHit    = find("RE/RegisterHit")
+        THit           = find("RE/THit")
+    end)
+end
+resolveCombatRemotes(true)
+
+FA.cap, FA.capA = nil, nil
+FA._sending = false
+pcall(function()
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return end
+    local old
+    old = hookmetamethod(game, "__namecall", (newcclosure or function(f) return f end)(function(self, ...)
+        if not FA._sending and getnamecallmethod() == "FireServer" and typeof(self) == "Instance" then
+            local nm = self.Name
+            if nm == "RE/RegisterHit" then
+                local a = table.pack(...)
+                if typeof(a[1]) == "Instance" and type(a[2]) == "table" then FA.cap = a end
+            elseif nm == "RE/RegisterAttack" then
+                FA.capA = table.pack(...)
+            end
+        end
+        return old(self, ...)
+    end))
+end)
+
+local function mhSend(remote, packed)
+    FA._sending = true
+    local ok = pcall(function() remote:FireServer(table.unpack(packed, 1, packed.n)) end)
+    FA._sending = false
+    return ok
+end
+
+local function mhId()
+    return tostring(LocalPlayer.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
+end
+
+function FA.sendHit(validTargets, pairList)
+    if not RegisterHit then return false end
+    local first = validTargets[1].hrp
+    if RegisterAttack then mhSend(RegisterAttack, FA.capA or table.pack(0)) end
+    local out
+    if FA.cap then
+        out = table.pack(table.unpack(FA.cap, 1, FA.cap.n))
+        out[1] = first
+        out[2] = pairList
+    else
+        out = table.pack(first, pairList, {}, mhId())
+        if not FA._warnedCap then
+            FA._warnedCap = true
+            warn("[Minh Hub] Fast Attack: chưa học được định dạng đánh. Hãy đánh thường (M1) 1 lần, script sẽ tự học.")
+        end
+    end
+    return mhSend(RegisterHit, out)
+end
+
+local attackRadius = 90
+
+local function getAttackLimit()
+    if RAID_FIXED.killAuraActive then return RAID_FIXED.killAuraMaxTargets end
+    return math.clamp(math.floor(tonumber(maxAttackTargets) or 2), 1, 6)
+end
+
+FA._snap, FA._snapAt = {}, 0
+function FA.snapshot()
+    local now = os.clock()
+    if now - FA._snapAt < 0.05 then return FA._snap end
+    FA._snapAt = now
+    local out = {}
+    local ef = workspace:FindFirstChild("Enemies")
+    if ef then
+        for _, m in ipairs(ef:GetChildren()) do
+            if m:IsA("Model") then
+                local hum = m:FindFirstChildOfClass("Humanoid")
+                local h = m:FindFirstChild("HumanoidRootPart")
+                if hum and h and hum.Health > 0 then out[#out + 1] = {model = m, hrp = h, hum = hum} end
+            end
+        end
+    end
+    FA._snap = out
+    return out
+end
+
+function FA.getPlayerTargets(playerPos, limit)
+    local list = {}
+    if not FA.playerEnabled then return list end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local c = plr.Character
+            local h = c and c:FindFirstChildOfClass("Humanoid")
+            local r = c and c:FindFirstChild("HumanoidRootPart")
+            if h and r and h.Health > 0 and not c:FindFirstChildOfClass("ForceField") then
+                local d = (r.Position - playerPos).Magnitude
+                if d <= attackRadius then list[#list + 1] = {model = c, hrp = r, dist = d, isPlayer = true} end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    local out = {}
+    for i = 1, math.min(#list, limit) do out[i] = list[i] end
+    return out
+end
+
+local function getAliveAttackTargets(maxTargets)
+    local char = LocalPlayer.Character
+    local playerHrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not playerHrp then return {} end
+    local playerPos = playerHrp.Position
+    local anchorPos = playerPos
+    if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then
+        local tHrp = targetEnemy:FindFirstChild("HumanoidRootPart")
+        if tHrp then anchorPos = tHrp.Position end
+    end
+
+    local maxAttackDistance = RAID_FIXED.killAuraActive and RAID_FIXED.killAuraRadius or attackRadius
+    local candidates, seen = {}, {}
+    local function add(mob)
+        if typeof(mob) ~= "Instance" or not mob:IsA("Model") or seen[mob] then return end
+        seen[mob] = true
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local mobHrp = mob:FindFirstChild("HumanoidRootPart")
+        if not hum or not mobHrp or hum.Health <= 0 then return end
+        if (mobHrp.Position - playerPos).Magnitude <= maxAttackDistance then
+            candidates[#candidates + 1] = {
+                model = mob, hrp = mobHrp,
+                dist = (mobHrp.Position - anchorPos).Magnitude,
+                priority = (mob == targetEnemy) and 0 or 1,
+            }
+        end
+    end
+    for _, e in ipairs(FA.snapshot()) do add(e.model) end
+    if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then add(targetEnemy) end
+
+    table.sort(candidates, function(a, b)
+        if a.priority ~= b.priority then return a.priority < b.priority end
+        return a.dist < b.dist
+    end)
+
+    local result = {}
+    local limit = math.min(getAttackLimit(), maxTargets or 20)
+    for _, item in ipairs(candidates) do
+        result[#result + 1] = item
+        if #result >= limit then break end
+    end
+    local remaining = math.max(0, limit - #result)
+    if remaining > 0 then
+        for _, p in ipairs(FA.getPlayerTargets(playerPos, math.min(FA.maxPlayers, remaining))) do
+            result[#result + 1] = p
+        end
+    end
+    return result
+end
+
+function FA.fruitM1(tool, hrp, targetPos)
+    if not tool then return false end
+    local r = tool:FindFirstChild("LeftClickRemote")
+    if not (r and r:IsA("RemoteEvent")) then return false end
+    local dir = Vector3.new(0, -1, 0)
+    if hrp and targetPos then
+        local d = targetPos - hrp.Position
+        local flat = Vector3.new(d.X, 0, d.Z)
+        if flat.Magnitude > 0.01 then dir = (Vector3.new(0, -1, 0) + flat.Unit * 0.15).Unit end
+    end
+    return pcall(function() r:FireServer(dir, 1) end)
+end
+
+local gunState = {busy = false, lastShot = 0, status = "Chưa bắn", maxChecks = 4, range = 170, bulletSpeed = 350}
+local gunRayParams = RaycastParams.new()
+gunRayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+function FA.isGunTool(tool)
+    if not tool then return false end
+    local isGun = isMatchingWeaponType(tool, "Gun")
+    if not isGun and selectedWeapon == "Gun" then
+        isGun = not isMatchingWeaponType(tool, "Blox Fruit") or tool:FindFirstChild("RemoteFunctionShoot") ~= nil
+    end
+    return isGun
+end
+
+function FA.userOverHub()
+    local gui = _G.MinhHubMenuGui
+    if not gui or not gui.Parent then return false end
+    local main = gui:FindFirstChild("MainFrame")
+    return main ~= nil and main.Visible and gui.Enabled
+end
+
+local function gunAimPoint(mob, root, origin)
+    local head = mob:FindFirstChild("Head")
+    local aim = (head and head:IsA("BasePart") and head.Position) or (root.Position + Vector3.new(0, 1, 0))
+    local dist = (aim - origin).Magnitude
+    local vel = root.AssemblyLinearVelocity
+    return aim + Vector3.new(vel.X, 0, vel.Z) * math.clamp(dist / gunState.bulletSpeed, 0, 0.5)
+end
+
+local function gunClearShot(cam, aim, char, mob)
+    local origin = cam.CFrame.Position
+    gunRayParams.FilterDescendantsInstances = {char}
+    local hit = workspace:Raycast(origin, aim - origin, gunRayParams)
+    if not hit then return true end
+    if mob and hit.Instance:IsDescendantOf(mob) then return true end
+    local enemies = workspace:FindFirstChild("Enemies")
+    if enemies and hit.Instance:IsDescendantOf(enemies) then return true end
+    return (hit.Position - aim).Magnitude < 5
+end
+
+local function gunPickTarget(cam, origin, char, targets)
+    local cands, seen = {}, {}
+    local function add(model, root)
+        if not (model and root and root.Parent) or seen[model] then return end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        local d = (root.Position - origin).Magnitude
+        if d > gunState.range then return end
+        seen[model] = true
+        cands[#cands + 1] = {model = model, root = root, key = d - ((model == targetEnemy) and 15 or 0)}
+    end
+    for _, t in ipairs(targets or {}) do add(t.model, t.hrp) end
+    if typeof(targetEnemy) == "Instance" and targetEnemy.Parent then
+        add(targetEnemy, targetEnemy:FindFirstChild("HumanoidRootPart"))
+    end
+    table.sort(cands, function(a, b) return a.key < b.key end)
+    for i = 1, math.min(#cands, gunState.maxChecks) do
+        local c = cands[i]
+        local aim = gunAimPoint(c.model, c.root, origin)
+        local v, on = cam:WorldToViewportPoint(aim)
+        if on and v.Z > 0 and gunClearShot(cam, aim, char, c.model) then return c.model, aim end
+    end
+    return nil
+end
+
+local function gunShoot(tool, aim)
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    if okVIM and VirtualInputManager then
+        local v = cam:WorldToViewportPoint(aim)
+        local inset = 0
+        pcall(function() inset = game:GetService("GuiService"):GetGuiInset().Y end)
+        local back
+        pcall(function() back = UserInputService:GetMouseLocation() end)
+        pcall(function()
+            VirtualInputManager:SendMouseMoveEvent(v.X, v.Y + inset, game)
+            task.wait(0.03)
+            VirtualInputManager:SendMouseButtonEvent(v.X, v.Y + inset, 0, true, game, 0)
+            task.wait(0.02)
+            VirtualInputManager:SendMouseButtonEvent(v.X, v.Y + inset, 0, false, game, 0)
+            task.wait(0.02)
+            if back then VirtualInputManager:SendMouseMoveEvent(back.X, back.Y, game) end
+        end)
+        return true
+    end
+    return pcall(function() tool:Activate() end)
+end
+
+function FA.gunM1(tool, hrp, targets)
+    if not tool or not FA.isGunTool(tool) then return false end
+    if FA.gunClickEnabled == false then return false end
+    local char = LocalPlayer.Character
+    local root = hrp or (char and char:FindFirstChild("HumanoidRootPart"))
+    local cam = workspace.CurrentCamera
+    if not root or not cam then return false end
+
+    local now = os.clock()
+    local interval = math.max(0.06, tonumber(FA.gunClickInterval) or 0.12)
+    if gunState.busy or now - gunState.lastShot < interval then return true end
+    if FA.userOverHub() then
+        gunState.status = "Chuột đang ở menu - tạm ngừng bắn"
+        return false
+    end
+
+    local mob, aim = gunPickTarget(cam, root.Position, char, targets)
+    if not mob then
+        gunState.status = "Không có mục tiêu trong tầm / tầm nhìn"
+        return false
+    end
+    gunState.lastShot = now
+    gunState.busy = true
+    gunState.status = "Bắn " .. mob.Name
+    task.spawn(function()
+        pcall(gunShoot, tool, aim)
+        gunState.busy = false
+    end)
+    return true
+end
+
+local function isFarmCombatActive()
+    return autoFarmEnabled
+        or _G.AutoFarmMobs
+        or _G.AutoFarmBones
+        or _G.AutoFarmKuri
+        or _G.AutoFarmKatakuri
+end
+
+local function performFastAttack()
+    local farmCombatActive = isFarmCombatActive()
+    -- Khi đang farm, vẫn phải duy trì đánh kể cả khi Fast Attack độc lập bị tắt.
+    if not fastAttackEnabled and not farmCombatActive then return end
+    resolveCombatRemotes(false)
+    -- FA.auto chỉ điều khiển Fast Attack độc lập; các chế độ farm tự bật đánh mục tiêu farm.
+    if not (FA.auto or farmCombatActive or raidFarmEnabled() or RAID_FIXED.running) then return end
+
+    local now = tick()
+    if now - (FA._lastAt or 0) < FA.interval then return end
+    FA._lastAt = now
+
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or hum.Health <= 0 or not hrp then return end
+
+    local targets = getAliveAttackTargets(getAttackLimit())
+    if #targets == 0 then return end
+
+    -- Đồng bộ lựa chọn vũ khí cho mọi luồng Fast Attack (không phụ thuộc tab farm nào).
+    if type(equipSelectedWeapon) == "function" and now - (FA._weaponEquipAt or 0) >= 0.35 then
+        FA._weaponEquipAt = now
+        pcall(equipSelectedWeapon)
+    end
+
+    local tool = char:FindFirstChildOfClass("Tool")
+    local aim = targets[1] and targets[1].hrp and targets[1].hrp.Position
+    local fruitM1 = tool and FA.fruitM1(tool, hrp, aim)
+    local isGun = FA.isGunTool(tool)
+    local gunFired = false
+    if tool and not fruitM1 and isGun then gunFired = FA.gunM1(tool, hrp, targets) end
+    local hasCombatRemote = (RegisterHit ~= nil) or (THit ~= nil)
+
+    if tool and not fruitM1 and not gunFired and not isGun and not hasCombatRemote
+        and os.clock() - (FA._toolActivateAt or 0) >= 0.16 then
+        FA._toolActivateAt = os.clock()
+        pcall(function() tool:Activate() end)
+    end
+    if not tool and not hasCombatRemote and okVU and VirtualUser and os.clock() - (FA._vuAt or 0) > 0.18 then
+        FA._vuAt = os.clock()
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton1(Vector2.new(800, 800))
+        end)
+    end
+
+    local validTargets, pairList = {}, {}
+    for _, t in ipairs(targets) do
+        if t and t.model and t.model.Parent and t.hrp and t.hrp.Parent then
+            validTargets[#validTargets + 1] = t
+            pairList[#pairList + 1] = {t.model, t.hrp}
+        end
+    end
+    if #validTargets == 0 then return end
+
+    if RegisterHit then
+        FA.sendHit(validTargets, pairList)
+    elseif THit then
+        for i = 1, math.min(#validTargets, getAttackLimit()) do
+            local t = validTargets[i]
+            pcall(function() THit:FireServer(t.hrp) end)
+        end
+    elseif RegisterAttack then
+        pcall(function() RegisterAttack:FireServer(0) end)
+    end
+end
+
+_G.MHSpawn(function()
+    while true do
+        task.wait(FA.interval)
+        if fastAttackEnabled or isFarmCombatActive() or raidFarmEnabled() or RAID_FIXED.running then pcall(performFastAttack) end
+    end
+end)
+
+-- =========================================================
+-- HAKI / RACE / OBSERVATION
+-- =========================================================
+local function autoHaki()
+    local character = LocalPlayer.Character
+    if character and not character:FindFirstChild("HasBuso") then
+        local commF = getCommF()
+        if commF then pcall(function() commF:InvokeServer("Buso") end) end
+    end
+end
+
+local obsState = {on = false, lastTry = 0, attempts = 0, busy = false, pressedE = false, char = nil}
+Q.OBS_NAMES = {
+    ken = true, kenactive = true, kenon = true, kenhaki = true,
+    observation = true, observationhaki = true, observationactive = true,
+    instinct = true, instincthaki = true,
+}
+
+local function obsNameHit(n)
+    return Q.OBS_NAMES[(tostring(n):lower():gsub("[%s_%-]", ""))] == true
+end
+
+local function scanObservation()
+    local char = LocalPlayer.Character
+    if char then
+        for _, v in ipairs(char:GetChildren()) do
+            if obsNameHit(v.Name) then return true end
+        end
+    end
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then
+        for _, v in ipairs(pg:GetDescendants()) do
+            if v:IsA("GuiObject") and obsNameHit(v.Name) and v.Visible then return true end
+        end
+    end
+    return false
+end
+
+local function pressE()
+    if okVIM and VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+            task.wait(0.1)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+        end)
+    end
+end
+
+local function ensureObservation()
+    local char = LocalPlayer.Character
+    if not char or not char:FindFirstChildOfClass("Humanoid") then return end
+    if obsState.char ~= char then
+        obsState.char = char
+        obsState.attempts = 0
+        obsState.pressedE = false
+        obsState.lastTry = 0
+    end
+    if scanObservation() then obsState.on = true return end
+    obsState.on = false
+    if obsState.busy or tick() - obsState.lastTry < 3 then return end
+    obsState.lastTry = tick()
+    obsState.busy = true
+    _G.MHSpawn(function()
+        obsState.attempts = obsState.attempts + 1
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local commE = remotes and remotes:FindFirstChild("CommE")
+        if commE then pcall(function() commE:FireServer("Ken", true) end) end
+        task.wait(0.8)
+        if not scanObservation() and not obsState.pressedE and obsState.attempts >= 3 then
+            obsState.pressedE = true
+            pressE()
+            task.wait(1)
+        end
+        obsState.busy = false
+    end)
+end
+
+LocalPlayer.CharacterAdded:Connect(function()
+    obsState.lastTry = 0
+    task.delay(1.5, function()
+        if autoObservationEnabled then pcall(ensureObservation) end
+    end)
+end)
+
+_G.MHSpawn(function()
+    task.wait(1)
+    local lastHaki, lastV3, lastV4 = 0, 0, 0
+    while true do
+        task.wait(0.75)
+        pcall(function()
+            local nowT = tick()
+            if autoHakiEnabled and nowT - lastHaki >= 3 then lastHaki = nowT autoHaki() end
+            if autoObservationEnabled then ensureObservation() end
+            if autoRaceV3Enabled and nowT - lastV3 >= 5 then
+                lastV3 = nowT
+                local commF = getCommF()
+                if commF then pcall(function() commF:InvokeServer("ActivateAbility") end) end
+                if okVIM and VirtualInputManager then
+                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.T, false, game)
+                    task.wait(0.05)
+                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.T, false, game)
+                end
+            end
+            if autoRaceV4Enabled and okVIM and VirtualInputManager and nowT - lastV4 >= 5 then
+                lastV4 = nowT
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Y, false, game)
+                task.wait(0.05)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Y, false, game)
+            end
+        end)
+    end
+end)
+
+-- =========================================================
+-- NOCLIP + CHỐNG RƠI
+-- =========================================================
+Q.NOCLIP = {on = false, orig = setmetatable({}, {__mode = "k"}), parts = {}, char = nil, at = 0}
+do
+    local nc = Q.NOCLIP
+    -- Không bật Noclip tổng quát từ cấu hình của main; Raid tự quản lý collision riêng.
+
+    function nc.restore()
+        for part in pairs(nc.orig) do
+            if part.Parent then pcall(function() part.CanCollide = true end) end
+        end
+        table.clear(nc.orig)
+    end
+
+    RunService.Stepped:Connect(function()
+        local char = LocalPlayer.Character
+        if not char then return end
+        if not nc.on then
+            if next(nc.orig) then nc.restore() end
+            return
+        end
+        if nc.char ~= char or tick() - nc.at > 0.5 then
+            nc.char, nc.at, nc.parts = char, tick(), {}
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then nc.parts[#nc.parts + 1] = p end
+            end
+        end
+        for _, p in ipairs(nc.parts) do
+            if p.Parent and p.CanCollide then
+                nc.orig[p] = true
+                p.CanCollide = false
+            end
+        end
+    end)
+end
+
+RunService.Stepped:Connect(function()
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local active = RAID_FIXED.running or RAID_FIXED.noclipEnabled or RAID_FIXED.flying or raidFarmEnabled() or (_G.__FlyN or 0) > 0
+    local bv = hrp:FindFirstChild("FarmAntiFall")
+    if active then
+        if not bv then
+            bv = Instance.new("BodyVelocity")
+            bv.Name = "FarmAntiFall"
+            bv.MaxForce = Vector3.new(0, 1e6, 0)
+            bv.Velocity = Vector3.zero
+            bv.Parent = hrp
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 then
+            if hum.PlatformStand then hum.PlatformStand = false end
+            if hum.Sit then hum.Sit = false end
+            local st = hum:GetState()
+            if st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Ragdoll
+                or st == Enum.HumanoidStateType.Physics then
+                pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+            end
+            local cf = hrp.CFrame
+            if cf.UpVector.Y < 0.98 then
+                local look = cf.LookVector
+                local flat = Vector3.new(look.X, 0, look.Z)
+                if flat.Magnitude < 0.1 then
+                    local r = cf.RightVector
+                    flat = Vector3.new(-r.Z, 0, r.X)
+                end
+                if flat.Magnitude > 1e-3 then
+                    hrp.CFrame = CFrame.lookAt(cf.Position, cf.Position + flat.Unit)
+                    hrp.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+    elseif bv then
+        bv:Destroy()
+    end
+end)
+
+LocalPlayer.CharacterAdded:Connect(function()
+    FA.auto = fastAttackEnabled
+    RAID_FIXED.session += 1
+    farmSession = (farmSession or 0) + 1
+    if type(stopFarmHeadLock) == "function" then stopFarmHeadLock() end
+    cancelRaidFlight()
+    setRaidHold(nil)
+    setRaidNoclip(false)
+    RAID_FIXED.running = false
+    RAID_FIXED.entered = false
+    RAID_FIXED.activeSince = nil
+    RAID_FIXED.currentIsland = 0
+    RAID_FIXED.stopAura()
+    stopRaidPositionLock()
+    targetEnemy = nil
+    _G.__FlyN = _G.__FlyN or 0
+    Q.CursedShipTransit = nil
+end)
+
+
+
+-- API dùng chung với giao diện chính trong code main.lua.
+local bringEnabled = false
+local bringMaxTargets = BRING_MAX_TARGETS
+local addonApi = {}
+
+function addonApi.setEspEnabled(value)
+    ESP.enabled = value == true
+    if not ESP.enabled then pcall(espClearAll) end
+end
+
+function addonApi.setEspOption(option, value)
+    if option == "boxes" or option == "tracers" or option == "names" then
+        ESP[option] = value == true
+    end
+end
+
+function addonApi.setEspDistance(value)
+    ESP.maxDistance = math.clamp(tonumber(value) or 4000, 100, 10000)
+end
+
+function addonApi.setBringEnabled(value)
+    bringEnabled = value == true
+    farmBringEnabled = bringEnabled
+    _G.FarmBring = bringEnabled
+end
+
+function addonApi.getBringEnabled()
+    return bringEnabled
+end
+
+function addonApi.setBringRadius(value)
+    BRING_RADIUS = math.clamp(math.floor(tonumber(value) or 320), 50, 1200)
+end
+
+function addonApi.setBringMaxTargets(value)
+    BRING_MAX_TARGETS = math.clamp(math.floor(tonumber(value) or 10), 1, 32)
+    bringMaxTargets = BRING_MAX_TARGETS
+end
+
+function addonApi.bringAt(anchorPos, filterFn)
+    if not bringEnabled then return {} end
+    return farmBringMobs(anchorPos, BRING_RADIUS, filterFn, bringMaxTargets)
+end
+
+function addonApi.setAutoBuyChip(value)
+    autoBuyChipEnabled = value == true
+    _G.AutoBuyChip = autoBuyChipEnabled
+end
+
+function addonApi.setAutoStartRaid(value)
+    autoStartRaidEnabled = value == true
+    _G.StartRaid = autoStartRaidEnabled
+end
+
+function addonApi.setAutoRaid(value)
+    autoRaidEnabled = value == true
+    _G.Dungeon = autoRaidEnabled
+    if autoRaidEnabled then
+        RAID_FIXED.completed = false
+        RAID_FIXED.awaitingExit = false
+    else
+        RAID_FIXED.session += 1
+        RAID_FIXED.stopAura()
+        stopRaidPositionLock()
+        setRaidHold(nil)
+        cancelRaidFlight()
+        setRaidNoclip(false)
+        restoreCharacterCollision()
+        targetEnemy = nil
+        stopAllFlying()
+    end
+end
+
+function addonApi.setRaidKillAura(value)
+    _G.RaidKillAura = value == true
+    if not _G.RaidKillAura and RAID_FIXED then RAID_FIXED.stopAura() end
+end
+
+function addonApi.setRaidAuraIsland(value)
+    _G.RaidKillAuraIsland = math.clamp(math.floor(tonumber(value) or 4), 1, 5)
+end
+
+function addonApi.setRaidHeight(value)
+    RAID_FIXED.lockHeight = math.clamp(tonumber(value) or 22, 0, 100)
+end
+
+function addonApi.setAutoLawRaid(value)
+    _G.AutoLawRaid = value == true
+    if not _G.AutoLawRaid then
+        targetEnemy = nil
+        stopAllFlying()
+    end
+end
+
+function addonApi.setChip(value)
+    for _, chipName in ipairs(raidChipsList) do
+        if chipName == value then
+            selectedRaidChip = chipName
+            _G.SelectChip = chipName
+            return true
+        end
+    end
+    return false
+end
+
+function addonApi.getChipList()
+    return raidChipsList
+end
+
+function addonApi.getRaidStatus()
+    return tostring(RAID_FIXED and RAID_FIXED.lastStatus or "Raid chưa khởi tạo")
+end
+
+function addonApi.getRaidState()
+    return tostring(RAID_FIXED and RAID_FIXED.coordinatorState or "Idle")
+end
+
+function addonApi.setFastAttack(value)
+    fastAttackEnabled = value == true
+    FA.auto = fastAttackEnabled
+end
+
+function addonApi.stop()
+    bringEnabled = false
+    farmBringEnabled = false
+    _G.FarmBring = false
+    ESP.enabled = false
+    pcall(espClearAll)
+    autoBuyChipEnabled = false
+    autoStartRaidEnabled = false
+    autoRaidEnabled = false
+    _G.AutoBuyChip = false
+    _G.StartRaid = false
+    _G.Dungeon = false
+    _G.AutoLawRaid = false
+    RAID_FIXED.session += 1
+    pcall(function() RAID_FIXED.stopAura() end)
+    pcall(stopRaidPositionLock)
+    pcall(setRaidHold, nil)
+    pcall(cancelRaidFlight)
+    pcall(setRaidNoclip, false)
+    pcall(restoreCharacterCollision)
+    targetEnemy = nil
+    pcall(stopAllFlying)
+end
+
+_G.MHBFAddon = addonApi
+return addonApi
+
+]===]
+    local compiler = loadstring or load
+    if type(compiler) == "function" then
+        local compiled, compileErr = compiler(source)
+        if compiled then
+            local ok, result = pcall(compiled)
+            if ok and type(result) == "table" then
+                MHBFAddon = result
+            else
+                warn("[Minh Hub Add-on] Không khởi tạo được module BF: " .. tostring(result))
+            end
+        else
+            warn("[Minh Hub Add-on] Lỗi biên dịch module BF: " .. tostring(compileErr))
+        end
+    else
+        warn("[Minh Hub Add-on] Executor không hỗ trợ loadstring/load.")
+    end
+end
+
+if MHBFAddon then
+    local addonsPage = createTab("Addons", "A", false)
+
+    local function addonSection(text, order)
+        local card = Instance.new("Frame")
+        card.Size = UDim2.new(1, 0, 0, 28)
+        card.BackgroundColor3 = BANANA_SIDEBAR
+        card.LayoutOrder = order
+        card.Parent = addonsPage
+        addCorner(card, 6)
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -20, 1, 0)
+        label.Position = UDim2.new(0, 10, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Text = text
+        label.TextColor3 = BANANA_YELLOW
+        label.TextSize = 12
+        label.Font = Enum.Font.GothamBold
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = card
+    end
+
+    addonSection("ESP PLAYER", 1)
+    createToggleFeature(addonsPage, "AddonESPEnabled", "ESP Player", "Bật/tắt đánh dấu người chơi khác", 2, false, function(v)
+        MHBFAddon.setEspEnabled(v)
+    end)
+    createToggleFeature(addonsPage, "AddonESPBoxes", "ESP Box / Highlight", "Hiện khung viền quanh nhân vật", 3, true, function(v)
+        MHBFAddon.setEspOption("boxes", v)
+    end)
+    createToggleFeature(addonsPage, "AddonESPTracers", "ESP Tracer", "Hiện đường chỉ tới người chơi", 4, true, function(v)
+        MHBFAddon.setEspOption("tracers", v)
+    end)
+    createToggleFeature(addonsPage, "AddonESPNames", "ESP Name", "Hiện tên người chơi", 5, true, function(v)
+        MHBFAddon.setEspOption("names", v)
+    end)
+    createInputFeature(addonsPage, "ESP Distance", 4000, 6, function(v)
+        MHBFAddon.setEspDistance(v)
+    end)
+
+    addonSection("BRING MOBS", 10)
+    createToggleFeature(addonsPage, "AddonBringMobs", "Bring Mobs", "Gom quái quanh mục tiêu trong lúc Auto Farm đang chạy", 11, false, function(v)
+        MHBFAddon.setBringEnabled(v)
+    end)
+    createInputFeature(addonsPage, "Bring Radius", 320, 12, function(v)
+        MHBFAddon.setBringRadius(v)
+    end)
+    createInputFeature(addonsPage, "Max Mobs / Tick", 10, 13, function(v)
+        MHBFAddon.setBringMaxTargets(v)
+    end)
+
+    addonSection("RAID", 20)
+    local chipNames = MHBFAddon.getChipList()
+    local selectedChipIndex = 1
+    local chipCard = Instance.new("Frame")
+    chipCard.Size = UDim2.new(1, 0, 0, 38)
+    chipCard.BackgroundColor3 = BANANA_CARD
+    chipCard.LayoutOrder = 21
+    chipCard.Parent = addonsPage
+    addCorner(chipCard, 6)
+    local chipLabel = Instance.new("TextLabel")
+    chipLabel.Size = UDim2.new(0.5, 0, 1, 0)
+    chipLabel.Position = UDim2.new(0, 12, 0, 0)
+    chipLabel.BackgroundTransparency = 1
+    chipLabel.Text = "Raid Chip"
+    chipLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    chipLabel.TextSize = 12
+    chipLabel.Font = Enum.Font.GothamMedium
+    chipLabel.TextXAlignment = Enum.TextXAlignment.Left
+    chipLabel.Parent = chipCard
+    local chipButton = Instance.new("TextButton")
+    chipButton.Size = UDim2.new(0, 130, 0, 26)
+    chipButton.Position = UDim2.new(1, -142, 0.5, -13)
+    chipButton.BackgroundColor3 = BANANA_SIDEBAR
+    chipButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    chipButton.TextSize = 12
+    chipButton.Font = Enum.Font.GothamBold
+    chipButton.Text = chipNames[selectedChipIndex]
+    chipButton.Parent = chipCard
+    addCorner(chipButton, 6)
+    chipButton.MouseButton1Click:Connect(function()
+        selectedChipIndex = (selectedChipIndex % #chipNames) + 1
+        local chipName = chipNames[selectedChipIndex]
+        chipButton.Text = chipName
+        MHBFAddon.setChip(chipName)
+    end)
+
+    createToggleFeature(addonsPage, "AddonRaidBuyChip", "Auto Buy Chip", "Tự mua chip Raid đã chọn", 22, false, function(v)
+        if v then
+            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
+                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
+            end
+        end
+        MHBFAddon.setAutoBuyChip(v)
+    end)
+    createToggleFeature(addonsPage, "AddonRaidStart", "Auto Start Raid", "Có chip thì tự bắt đầu Raid", 23, false, function(v)
+        if v then
+            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
+                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
+            end
+        end
+        MHBFAddon.setAutoStartRaid(v)
+    end)
+    createToggleFeature(addonsPage, "AddonRaidFarm", "Auto Raid Farm", "Vào khu Raid rồi tự di chuyển và đánh các đảo", 24, false, function(v)
+        if v then
+            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
+                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
+            end
+        end
+        MHBFAddon.setAutoRaid(v)
+    end)
+    createToggleFeature(addonsPage, "AddonRaidAura", "Raid Kill Aura", "Gom quái theo cụm ở các đảo cuối Raid", 25, true, function(v)
+        MHBFAddon.setRaidKillAura(v)
+    end)
+    createToggleFeature(addonsPage, "AddonLawRaid", "Auto Law Raid", "Tự đánh Order / Law tại Sea 2", 26, false, function(v)
+        if v then
+            for _, id in ipairs({"AutoFarmTargetToggle", "AutoFarmMaterialToggle", "AutoFarmBossToggle", "AutoEliteHunterToggle", "AutoFarmChestToggle", "AutoTyrantFarmToggle", "AutoTyrantSummonToggle", "AutoDoughKingToggle"}) do
+                if toggleUpdateFuncs[id] then pcall(toggleUpdateFuncs[id], false) end
+            end
+        end
+        MHBFAddon.setAutoLawRaid(v)
+    end)
+    createToggleFeature(addonsPage, "AddonRaidFastAttack", "Fast Attack", "Bật Fast Attack độc lập; Auto Raid vẫn tự đánh khi đang trong Raid", 27, false, function(v)
+        MHBFAddon.setFastAttack(v)
+    end)
+    createInputFeature(addonsPage, "Raid Farm Height", 22, 28, function(v)
+        MHBFAddon.setRaidHeight(v)
+    end)
+    createInputFeature(addonsPage, "Aura Start Island", 4, 29, function(v)
+        MHBFAddon.setRaidAuraIsland(v)
+    end)
+
+    local raidStatusCard = Instance.new("Frame")
+    raidStatusCard.Size = UDim2.new(1, 0, 0, 52)
+    raidStatusCard.BackgroundColor3 = BANANA_CARD
+    raidStatusCard.LayoutOrder = 30
+    raidStatusCard.Parent = addonsPage
+    addCorner(raidStatusCard, 6)
+    addStroke(raidStatusCard, BANANA_CARD_BORDER, 1)
+    local raidStatusLabel = Instance.new("TextLabel")
+    raidStatusLabel.Size = UDim2.new(1, -20, 1, -8)
+    raidStatusLabel.Position = UDim2.new(0, 10, 0, 4)
+    raidStatusLabel.BackgroundTransparency = 1
+    raidStatusLabel.TextColor3 = Color3.fromRGB(225, 225, 230)
+    raidStatusLabel.TextSize = 11
+    raidStatusLabel.Font = Enum.Font.Gotham
+    raidStatusLabel.TextWrapped = true
+    raidStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    raidStatusLabel.Parent = raidStatusCard
+    _G.MHSpawn(function()
+        while raidStatusLabel.Parent do
+            raidStatusLabel.Text = "Raid: " .. MHBFAddon.getRaidState() .. "\n" .. MHBFAddon.getRaidStatus()
+            task.wait(0.5)
+        end
+    end)
+
+    -- Gắn Bring Mobs vào đúng mục tiêu của vòng Auto Farm chính trong main.lua.
+    -- Nếu module chưa sẵn sàng ở frame đầu, vòng farm sẽ tự thử lại ở frame sau.
+    _G.MHBringMobsAt = function(position, filterFn)
+        if MHBFAddon and MHBFAddon.getBringEnabled() then
+            return MHBFAddon.bringAt(position, filterFn)
+        end
+        return {}
+    end
+else
+    warn("[Minh Hub] Add-on ESP / Raid / Bring Mobs chưa được khởi tạo; xem lỗi [Minh Hub Add-on] phía trên.")
+end
+end)()
+
 _G.MinhHubReady = true
