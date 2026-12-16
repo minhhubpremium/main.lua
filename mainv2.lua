@@ -9743,6 +9743,15 @@ local function getAliveAttackTargets(maxTargets)
     return result
 end
 
+-- Chu kỳ Fast Attack: nhanh hơn khi Kill Aura bật để dọn cụm quái trong Raid nhanh hơn.
+function FA.effectiveInterval()
+    local rf = _G.MHRaidFixed
+    if rf and rf.killAuraActive then
+        return tonumber(rf.auraAttackInterval) or 0.03
+    end
+    return FA.interval
+end
+
 function FA.isFarming()
     return autoFarmEnabled
         or autoFarmMaterialEnabled
@@ -10171,9 +10180,7 @@ local function performFastAttackV3()
     if not (FA.auto or FA.isFarming()) then return end
 
     local now = tick()
-    local rfAura = _G.MHRaidFixed
-    local attackGap = (rfAura and rfAura.killAuraActive) and math.min(FA.interval, 0.03) or FA.interval
-    if now - lastAttackTime < attackGap then return end
+    if now - lastAttackTime < FA.effectiveInterval() then return end
     lastAttackTime = now
 
     local char = LocalPlayer.Character
@@ -10390,7 +10397,7 @@ end)()
 -- Vòng lặp riêng giúp Fast Attack không phụ thuộc FPS của Heartbeat.
 _G.MHSpawn(function()
     while true do
-        task.wait(FA.interval)
+        task.wait(FA.effectiveInterval())
         if fastAttackEnabled then
             pcall(performFastAttackV3)
         end
@@ -15470,9 +15477,6 @@ local setRaidHold, setRaidNoclip, restoreCharacterCollision, cancelRaidFlight, s
 -- =========================================================
 local BRING_SCAN_INTERVAL = 0.28
 local BRING_MAX_TARGETS = 10
--- Kill Aura: gom nhanh hơn và nhiều quái hơn mỗi nhịp (chỉ áp dụng cho aura)
-local AURA_PULSE_INTERVAL = 0.1   -- trước là 0.28s
-local AURA_BRING_MAX      = 25    -- trước là 10 quái/nhịp
 local BRING_MOVE_EPSILON = 4.0
 local bringNextScanAt = 0
 local bringSlots = setmetatable({}, {__mode = "k"})
@@ -15490,23 +15494,19 @@ local function refreshBringSimulationRadius()
     end)
 end
 
-local function bringMobsStable(anchorPos, radius, maxTargets, filterFn, opts)
+local function bringMobsStable(anchorPos, radius, maxTargets, filterFn)
     if typeof(anchorPos) ~= "Vector3" then return {} end
 
     local now = tick()
-    local force = opts and opts.force == true
-    if not force then
-        if now < bringNextScanAt then return {} end
-        bringNextScanAt = now + BRING_SCAN_INTERVAL
-    end
+    if now < bringNextScanAt then return {} end
+    bringNextScanAt = now + BRING_SCAN_INTERVAL
 
     local folder = workspace:FindFirstChild("Enemies")
     if not folder then return {} end
     refreshBringSimulationRadius()
 
     local scanRadius = math.max(1, tonumber(radius) or 350)
-    local cap = (opts and tonumber(opts.cap)) or BRING_MAX_TARGETS
-    local limit = math.clamp(math.floor(tonumber(maxTargets) or BRING_MAX_TARGETS), 1, cap)
+    local limit = math.clamp(math.floor(tonumber(maxTargets) or BRING_MAX_TARGETS), 1, BRING_MAX_TARGETS)
     local candidates = {}
 
     for _, mob in ipairs(folder:GetChildren()) do
@@ -15624,7 +15624,10 @@ RAID_FIXED = {
     activeReason = nil,
     killAuraActive = false,
     killAuraRadius = 200,
-    killAuraMaxTargets = 20,
+    killAuraMaxTargets = 25,   -- số quái Fast Attack đánh cùng lúc khi Kill Aura bật
+    auraPulse = 0.1,           -- chu kỳ gom quái của Kill Aura (giây); bản cũ dùng 0.28s dùng chung
+    auraMovePerPulse = 24,     -- số quái được kéo về cụm mỗi nhịp
+    auraAttackInterval = 0.03, -- chu kỳ Fast Attack khi Kill Aura bật (bản cũ 0.05s)
     auraConnection = nil,
     auraHoldCF = nil,
     auraIsland = 0,
@@ -16579,6 +16582,60 @@ function RAID_FIXED.stopAura()
     end
 end
 
+-- Gom quái cho Kill Aura: nhịp riêng (không dùng throttle chung của bringMobsStable),
+-- kéo tối đa auraMovePerPulse quái mỗi nhịp, vị trí gom xếp thành vòng với slot cố định
+-- để quái không chồng lên nhau và không đổi chỗ liên tục giữa các nhịp.
+local auraSlots = setmetatable({}, {__mode = "k"})
+local auraNextSlot = 0
+local AURA_SLOTS_PER_RING = 12
+local AURA_MAX_SLOTS = 96
+
+local function auraSlotOffset(model)
+    local slot = auraSlots[model]
+    if not slot then
+        auraNextSlot = (auraNextSlot % AURA_MAX_SLOTS) + 1
+        slot = auraNextSlot
+        auraSlots[model] = slot
+    end
+    local idx = slot - 1
+    local ring = math.floor(idx / AURA_SLOTS_PER_RING)
+    local angle = ((idx % AURA_SLOTS_PER_RING) / AURA_SLOTS_PER_RING) * math.pi * 2
+    local spread = 4 + ring * 3
+    return Vector3.new(math.cos(angle) * spread, 0, math.sin(angle) * spread)
+end
+
+local function auraGather(gatherPos, islPos, targetMob)
+    local folder = workspace:FindFirstChild("Enemies")
+    if not folder then return end
+    local cands = {}
+    for _, mob in ipairs(folder:GetChildren()) do
+        if mob ~= targetMob and mob:IsA("Model") then
+            local hum = mob:FindFirstChildOfClass("Humanoid")
+            local root = mob:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 and (root.Position - islPos).Magnitude <= 650
+                and not raidMobSunk(root.Position) then
+                cands[#cands + 1] = { root = root, d = (root.Position - gatherPos).Magnitude, model = mob }
+            end
+        end
+    end
+    table.sort(cands, function(a, b) return a.d < b.d end)
+
+    local moved = 0
+    local limit = math.clamp(tonumber(RAID_FIXED.auraMovePerPulse) or 24, 1, 60)
+    for _, c in ipairs(cands) do
+        if moved >= limit then break end
+        local dest = gatherPos + auraSlotOffset(c.model)
+        if (c.root.Position - dest).Magnitude > BRING_MOVE_EPSILON then
+            local ok = pcall(function()
+                c.root.CFrame = CFrame.new(dest)
+                c.root.AssemblyLinearVelocity = Vector3.zero
+                c.root.AssemblyAngularVelocity = Vector3.zero
+            end)
+            if ok then moved += 1 end
+        end
+    end
+end
+
 function RAID_FIXED.startAura()
     RAID_FIXED.killAuraActive = true
     if RAID_FIXED.auraConnection then return end
@@ -16587,16 +16644,15 @@ function RAID_FIXED.startAura()
         if not RAID_FIXED.killAuraActive then return end
         local now = tick()
         if now < nextPulse then return end
-        nextPulse = now + AURA_PULSE_INTERVAL
+        nextPulse = now + (tonumber(RAID_FIXED.auraPulse) or 0.1)
 
         local hold = RAID_FIXED.auraHoldCF
         local islPos = getIslandPos(RAID_FIXED.auraIsland)
         if not hold or not islPos then return end
 
         local gather = Vector3.new(hold.Position.X, RAID_FIXED.auraGroundY, hold.Position.Z)
-        bringMobsStable(gather, 650, AURA_BRING_MAX, function(mob, mobRoot)
-            return mob ~= targetEnemy and (mobRoot.Position - islPos).Magnitude <= 650
-        end, {force = true, cap = AURA_BRING_MAX})
+        refreshBringSimulationRadius()
+        auraGather(gather, islPos, targetEnemy)
     end)
 end
 
